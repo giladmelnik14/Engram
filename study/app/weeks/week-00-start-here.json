@@ -1,0 +1,83 @@
+{
+  "id": "week-00-start-here",
+  "title": "Start here: how this study app works",
+  "dateAdded": "2026-12-05",
+  "sample": true,
+  "subjects": ["Orientation"],
+  "summary": "A short guided tour so you know how each week's lessons, flashcards, quizzes and tutor fit together. Your real school weeks appear above this one once the first upload is processed.",
+  "sources": [
+    { "id": "s1", "name": "Study app guide (written by Claude)", "kind": "md" }
+  ],
+  "coverage": [
+    { "id": "c1", "item": "Each week, school files go into study/inbox (or are attached to the weekly session)", "source": "s1" },
+    { "id": "c2", "item": "Every fact in the files is listed as a coverage item, and each item is taught and then practised", "source": "s1" },
+    { "id": "c3", "item": "Flashcards use spaced repetition: rating a card Easy pushes it further away, Again brings it back tomorrow", "source": "s1" },
+    { "id": "c4", "item": "Quiz misses and Again cards become the review section of next week's lesson", "source": "s1" },
+    { "id": "c5", "item": "The study method: read the lesson, answer each check question before revealing it, then do flashcards and the quiz", "source": "s1" }
+  ],
+  "lessons": [
+    {
+      "id": "L1",
+      "subject": "Orientation",
+      "title": "The weekly loop",
+      "goal": "Know where to put your school files and what happens to them.",
+      "sections": [
+        {
+          "heading": "1. You upload, Claude reads everything",
+          "body": "Once a week, put everything from school (slides, PDFs, worksheets, photos of the board, your notes) into the **study/inbox** folder of the repository, or attach the files to the weekly session.\n\nWhen the scheduled task runs, Claude reads **every page** of every file, including pictures and scanned pages.",
+          "covers": ["c1"],
+          "check": { "q": "Where do this week's school files go?", "a": "Into study/inbox in the repository, or attached to the weekly session." }
+        },
+        {
+          "heading": "2. Nothing gets skipped",
+          "body": "Before writing any lesson, Claude makes a **coverage list**: one line for every definition, formula, date, rule, method, example and exercise in your files.\n\nA checker refuses to publish the week unless every line on that list is:\n- explained in a lesson section, and\n- practised by a flashcard or a quiz question.\n\nOpen **Coverage** on any week to see the full list with its source.",
+          "covers": ["c2"],
+          "check": { "q": "What two things must happen to every coverage item before the week is published?", "a": "It must be taught in a lesson section and practised by at least one flashcard or quiz question." }
+        }
+      ]
+    },
+    {
+      "id": "L2",
+      "subject": "Orientation",
+      "title": "How to study with it",
+      "goal": "Use the lesson, cards and quiz in the order that makes things stick.",
+      "sections": [
+        {
+          "heading": "1. Read, then test yourself",
+          "body": "Read each section, then try to answer its **check question in your head** before you press Show answer. Being made to recall is what makes memory stick; rereading alone does not.\n\nStuck? Press **Ask the tutor** and ask anything about that section.",
+          "covers": ["c5"],
+          "check": { "q": "Why answer the check question before revealing it?", "a": "Trying to recall strengthens memory far more than rereading." }
+        },
+        {
+          "heading": "2. Cards come back when you are about to forget",
+          "body": "Rate each flashcard honestly:\n- **Again**: back tomorrow\n- **Hard**: back soon\n- **Good**: back in a few days, longer each time\n- **Easy**: back much later\n\nThe home screen shows how many cards are due today, across all weeks.",
+          "covers": ["c3"],
+          "check": { "q": "What happens when you rate a card Again?", "a": "It comes back tomorrow." }
+        },
+        {
+          "heading": "3. Your mistakes shape next week",
+          "body": "Your progress is saved with the app. The next weekly run reads which quiz questions you missed and which cards you rated Again, and opens the new week with a **review lesson** on exactly those.",
+          "covers": ["c4"],
+          "check": { "q": "What does the weekly run do with your quiz mistakes?", "a": "It adds a review lesson about them at the start of the next week." }
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "front": "Where do the week's school files go?", "back": "study/inbox in the repository, or attached to the weekly session.", "covers": ["c1"] },
+    { "id": "f2", "front": "What is a coverage item?", "back": "One fact, definition, formula, method, example or exercise from your files. Each must be taught and practised.", "covers": ["c2"] },
+    { "id": "f3", "front": "Flashcard rated Again: when does it return?", "back": "Tomorrow.", "covers": ["c3"] },
+    { "id": "f4", "front": "Where do quiz mistakes go?", "back": "Into a review lesson at the start of next week.", "covers": ["c4"] },
+    { "id": "f5", "front": "The order to study a week in", "back": "Lesson (answer each check before revealing), then flashcards, then the quiz.", "covers": ["c5"] }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "mcq", "q": "A card you rate **Easy** will…", "options": ["come back tomorrow", "come back much later", "be deleted", "move to next week's lesson"], "answer": 1, "explain": "Easy pushes the card far into the future; Again brings it back tomorrow.", "covers": ["c3"] },
+    { "id": "q2", "type": "mcq", "q": "Which check stops a week from being published?", "options": ["A file is longer than 50 pages", "A coverage item is not taught or not practised", "There are fewer than 10 flashcards", "The quiz has no short-answer questions"], "answer": 1, "explain": "Every coverage item must be both taught in a lesson and practised by a card or question.", "covers": ["c2"] },
+    { "id": "q3", "type": "short", "q": "In one sentence: how should you use a section's check question?", "answer": "Answer it from memory first, then press Show answer to compare.", "explain": "Recalling before looking is what builds memory.", "covers": ["c5"] },
+    { "id": "q4", "type": "mcq", "q": "You can't attend the weekly session. Where do you put this week's worksheet?", "options": ["study/inbox", "study/app/weeks", "study/sources", "Nowhere; it is read automatically"], "answer": 0, "explain": "study/inbox is the drop folder; processed files are moved to study/sources afterwards.", "covers": ["c1"] },
+    { "id": "q5", "type": "mcq", "q": "Next week's review lesson is built from…", "options": ["random questions", "your missed quiz questions and Again cards", "the teacher's comments", "the longest lesson"], "answer": 1, "explain": "The weekly run reads your saved progress and reviews what you got wrong.", "covers": ["c4"] }
+  ],
+  "cheatsheet": [
+    { "subject": "Orientation", "points": ["Drop files in study/inbox", "Lesson → flashcards → quiz", "Answer checks before revealing", "Rate cards honestly", "Mistakes return next week"] }
+  ]
+}

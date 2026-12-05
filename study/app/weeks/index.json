@@ -1,0 +1,20 @@
+{
+  "weeks": [
+    {
+      "id": "week-00-start-here",
+      "title": "Start here: how this study app works",
+      "dateAdded": "2026-12-05",
+      "subjects": [
+        "Orientation"
+      ],
+      "sample": true,
+      "counts": {
+        "sources": 1,
+        "items": 5,
+        "lessons": 2,
+        "cards": 5,
+        "quiz": 5
+      }
+    }
+  ]
+}

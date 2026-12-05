@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weekly Study Notebook</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600;7..72,700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<style>
+/* VOICE: calm, encouraging study companion; one task per screen.
+   IDEA: a school exercise book: ruled paper, red margin line, highlighter on what matters.
+   PICTURE: the open notebook page itself (lesson, card or question) fills the screen.
+   COLOUR and TYPE: paper white, ink blue, margin red accent, highlighter yellow; Literata + Inter.
+   LAYOUT: top bar with due count, one column of work up to 760px, tabs per week. */
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfaf6,#141821);--paper:light-dark(#ffffff,#1b2130);--ink:light-dark(#1b2440,#e7ebf5);
+--soft:light-dark(#5b6480,#a3abc2);--rule:light-dark(#dfe5f1,#2a3346);--blue:light-dark(#2448b8,#8fb0ff);
+--red:light-dark(#d2453c,#ff7b70);--hl:light-dark(#ffe873,#6b5a00);--ok:light-dark(#1f7a4d,#6fd6a1);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Literata,Georgia,serif;line-height:1.15;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(30px,5vw,44px)}h2{font-size:24px}h3{font-size:19px}
+a{color:var(--blue)}
+button,input,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1.5px solid var(--rule);background:var(--paper);cursor:pointer}
+button:hover{border-color:var(--blue)}button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button.pri{background:var(--blue);border-color:var(--blue);color:light-dark(#fff,#101624);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+textarea,input[type=text]{width:100%;font-size:16px;padding:10px 12px;border-radius:10px;border:1.5px solid var(--rule);background:var(--bg)}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px max(4vw,16px);background:var(--bg);border-bottom:1px solid var(--rule)}
+.brand{font-family:Literata,serif;font-weight:700;font-size:19px;text-decoration:none;color:var(--ink)}
+.pill{margin-inline-start:auto;font-size:14px;color:var(--soft)}
+.pill b{color:var(--red)}
+main{max-width:800px;margin:0 auto;padding:clamp(20px,4vw,44px) max(4vw,16px) 80px}
+.page{background:var(--paper);border:1px solid var(--rule);border-radius:14px;padding:24px 22px 24px 44px;position:relative;
+background-image:linear-gradient(var(--paper),var(--paper)),repeating-linear-gradient(transparent 0 31px,var(--rule) 31px 32px);background-size:100% 0,100% 100%}
+.page::before{content:"";position:absolute;left:28px;top:0;bottom:0;width:2px;background:var(--red);opacity:.55}
+.page+.page{margin-top:18px}
+.muted{color:var(--soft)}.small{font-size:14px}
+mark,.hl{background:linear-gradient(transparent 35%,var(--hl) 35%);color:inherit;padding:0 2px}
+.hero{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:center;margin-bottom:28px}
+.due{font-family:Literata,serif;font-size:clamp(64px,12vw,110px);font-weight:700;line-height:1;color:var(--red)}
+.weeks{display:grid;gap:14px}
+.week{display:block;text-decoration:none;color:inherit}
+.week:hover .page{border-color:var(--blue)}
+.bar{height:8px;border-radius:4px;background:var(--rule);overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:var(--blue)}
+.stats{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--soft)}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:16px 0 20px;padding-bottom:4px}
+.tabs a{flex:none;padding:10px 14px;border-radius:10px;text-decoration:none;color:var(--soft);border:1.5px solid transparent;font-weight:500}
+.tabs a[aria-current=page]{color:var(--ink);border-color:var(--rule);background:var(--paper)}
+.body p{margin:.5em 0}.body ul,.body ol{padding-inline-start:1.3em}.body code{background:var(--bg);padding:1px 5px;border-radius:5px;font-size:.92em}
+.body pre{background:var(--bg);padding:12px;border-radius:10px;overflow-x:auto}
+.check{margin-top:14px;padding:12px 14px;border-radius:10px;background:var(--bg);border:1px dashed var(--rule)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.done{color:var(--ok);font-weight:600}
+.card{min-height:280px;display:flex;flex-direction:column;justify-content:center;text-align:center;cursor:pointer}
+.card .face{font-family:Literata,serif;font-size:clamp(20px,3.4vw,27px);line-height:1.35}
+.rate{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}
+.rate small{display:block;font-size:12px;color:var(--soft)}
+.opt{display:block;width:100%;text-align:start;margin:8px 0;padding:10px 14px;height:auto}
+.opt.right{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--paper))}
+.opt.wrong{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,var(--paper))}
+.verdict{font-weight:600}.verdict.ok{color:var(--ok)}.verdict.no{color:var(--bad)}
+.tutor{margin-top:12px;padding:12px;border-left:3px solid var(--blue);background:var(--bg);border-radius:0 10px 10px 0}
+.tutor .msg{white-space:pre-wrap;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:8px 6px;border-bottom:1px solid var(--rule);text-align:start;vertical-align:top}
+.note{font-size:13px;color:var(--soft);margin-top:24px}
+@media(max-width:600px){.hero{grid-template-columns:1fr}.page{padding:18px 16px 18px 34px}.page::before{left:20px}.rate{grid-template-columns:repeat(2,minmax(0,1fr))}
+table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;font-weight:600}}
+@media(prefers-reduced-motion:no-preference){.card{transition:transform .25s}.card.flip{transform:rotateX(8deg)}}
+</style>
+</head>
+<body>
+<header class="top"><a class="brand" href="#home">Study notebook</a><span class="pill" id="pill">Loading…</span></header>
+<main id="app"><p class="muted">Opening your notebook…</p></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+<script>
+{
+const $ = (s) => document.querySelector(s);
+const app = $("#app");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const DAY = 864e5;
+const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+// Tiny Markdown: paragraphs, - and 1. lists, **bold**, *italic*, ==highlight==, `code`, ``` blocks. Escapes first.
+function md(src) {
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/==([^=]+)==/g, "<mark>$1</mark>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  const blocks = String(src ?? "").split(/```/);
+  blocks.forEach((b, i) => {
+    if (i % 2) { close(); out.push(`<pre><code>${esc(b.replace(/^\w*\n/, ""))}</code></pre>`); return; }
+    for (const line of b.split("\n")) {
+      const ul = line.match(/^\s*[-•]\s+(.*)/), ol = line.match(/^\s*\d+[.)]\s+(.*)/);
+      if (ul || ol) { const t = ul ? "ul" : "ol"; if (list !== t) { close(); out.push(`<${t}>`); list = t; } out.push(`<li>${inline((ul || ol)[1])}</li>`); }
+      else if (!line.trim()) close();
+      else { close(); out.push(`<p>${inline(line)}</p>`); }
+    }
+  });
+  close(); return out.join("");
+}
+const math = (el) => { try { window.renderMathInElement?.(el, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], throwOnError: false }); } catch {} };
+
+// ---------- Progress: localStorage now, the artifact db when it answers ----------
+const KEY = "study-notebook-progress";
+let P = { cards: {}, quiz: {}, read: {}, updated: 0 };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.cards) P = s; } catch {}
+let dbRef = null, saveTimer = null, saving = false, dirty = false;
+function save() {
+  P.updated = Date.now();
+  try { localStorage.setItem(KEY, JSON.stringify(P)); } catch {}
+  if (!dbRef) return; dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 1500);
+}
+async function flush() {
+  if (saving || !dirty || !dbRef) return; saving = true; dirty = false;
+  try { await dbRef.set(JSON.parse(JSON.stringify(P))); } catch (e) { if (e?.code === "invalid_argument") dbRef = null; }
+  saving = false; if (dirty) flush();
+}
+(async () => {
+  try {
+    const db = await window.claude?.use?.("db"); const user = await window.claude?.use?.("user");
+    const uid = db && user && (await user.id()); if (!uid) return;
+    const ref = db.doc("progress/" + uid); const snap = await ref.get(); dbRef = ref;
+    const remote = snap.exists ? snap.data() : null;
+    if (remote && (remote.updated || 0) > (P.updated || 0)) { P = JSON.parse(JSON.stringify(remote)); try { localStorage.setItem(KEY, JSON.stringify(P)); } catch {} route(); }
+    else if (P.updated) { dirty = true; flush(); }
+  } catch {}
+})();
+
+// ---------- Data ----------
+let INDEX = [], WEEKS = {};
+async function loadIndex() { const r = await fetch("weeks/index.json", { cache: "no-store" }); INDEX = (await r.json()).weeks || []; }
+async function week(id) { if (!WEEKS[id]) { const r = await fetch(`weeks/${id}.json`, { cache: "no-store" }); WEEKS[id] = await r.json(); } return WEEKS[id]; }
+const cardKey = (w, f) => `${w}/${f}`;
+const isDue = (k) => !P.cards[k] || P.cards[k].due <= today();
+function weekStats(w) {
+  const secs = w.lessons.flatMap((l) => l.sections.map((_, i) => `${w.id}/${l.id}/${i}`));
+  const read = secs.filter((k) => P.read[k]).length;
+  const due = w.flashcards.filter((f) => isDue(cardKey(w.id, f.id))).length;
+  const answered = w.quiz.filter((q) => P.quiz[`${w.id}/${q.id}`]);
+  const right = answered.filter((q) => P.quiz[`${w.id}/${q.id}`].last).length;
+  return { secs: secs.length, read, due, quizDone: answered.length, right };
+}
+async function allDue() { const out = []; for (const m of INDEX) { const w = await week(m.id); for (const f of w.flashcards) if (isDue(cardKey(w.id, f.id))) out.push({ w, f }); } return out; }
+async function pill() { const n = (await allDue()).length; $("#pill").innerHTML = n ? `<b>${n}</b> card${n === 1 ? "" : "s"} due today` : "All caught up today"; }
+
+// ---------- Views ----------
+async function home() {
+  const due = await allDue();
+  const rows = [];
+  for (const m of INDEX) {
+    const w = await week(m.id), s = weekStats(w), pct = s.secs ? Math.round((100 * s.read) / s.secs) : 0;
+    rows.push(`<a class="week" href="#w-${esc(w.id)}-learn"><div class="page">
+      <h3>${esc(w.title)}</h3>
+      <div class="stats"><span>${esc(w.dateAdded)}</span><span>${esc((w.subjects || []).join(" · "))}</span>${w.sample ? "<span>Sample week</span>" : ""}</div>
+      <div class="bar" title="Lesson sections read"><i style="width:${pct}%"></i></div>
+      <div class="stats"><span>${s.read}/${s.secs} sections read</span><span>${s.due} cards due</span><span>Quiz ${s.right}/${w.quiz.length}</span><span>${w.coverage.length} items covered</span></div>
+    </div></a>`);
+  }
+  app.innerHTML = `<section class="hero">
+    <div><h1>${due.length ? "Today's review is ready" : "You're up to date"}</h1>
+    <p class="muted">Every week your school files become lessons, flashcards and a quiz here. Start with the newest week, and clear your due cards each day.</p>
+    <div class="row">${due.length ? `<button class="pri" id="go">Review ${due.length} due card${due.length === 1 ? "" : "s"}</button>` : ""}${INDEX[0] ? `<a href="#w-${esc(INDEX[0].id)}-learn">Open the newest week</a>` : ""}</div></div>
+    <div class="page" style="text-align:center"><div class="due">${due.length}</div><div class="muted">cards due today</div></div>
+  </section><h2>Your weeks</h2><div class="weeks">${rows.join("") || '<p class="muted">No weeks yet.</p>'}</div>`;
+  $("#go")?.addEventListener("click", () => { location.hash = "review"; });
+}
+
+function tabs(w, cur) {
+  const t = [["learn", "Learn"], ["cards", "Flashcards"], ["quiz", "Quiz"], ["sheet", "Cheat sheet"], ["coverage", "Coverage"]];
+  return `<p class="small"><a href="#home">← All weeks</a></p><h1>${esc(w.title)}</h1>${w.summary ? `<p class="muted">${esc(w.summary)}</p>` : ""}
+  <nav class="tabs">${t.map(([k, n]) => `<a href="#w-${esc(w.id)}-${k}"${k === cur ? ' aria-current="page"' : ""}>${n}</a>`).join("")}</nav>`;
+}
+
+function learn(w) {
+  const html = w.lessons.map((l) => `<section><h2 style="margin-top:28px">${esc(l.title)}</h2>
+    <p class="muted small">${esc(l.subject || "")}${l.goal ? " · Goal: " + esc(l.goal) : ""}</p>
+    ${l.sections.map((s, i) => { const k = `${w.id}/${l.id}/${i}`; return `<article class="page" data-k="${esc(k)}" data-l="${esc(l.id)}" data-i="${i}">
+      <h3>${esc(s.heading)}</h3><div class="body">${md(s.body)}</div>
+      ${s.check ? `<div class="check"><strong>Check yourself:</strong> <span class="body">${md(s.check.q)}</span>
+        <div class="ans" hidden><div class="body">${md(s.check.a)}</div></div>
+        <div class="row"><button data-act="show">Show answer</button></div></div>` : ""}
+      <div class="row"><button data-act="read" ${P.read[k] ? 'class="done"' : ""}>${P.read[k] ? "✓ Understood" : "Mark as understood"}</button>
+      <button data-act="tutor">Ask the tutor</button><button data-act="simpler">Explain it simpler</button></div>
+      <div class="tutor" hidden><div class="msg"></div><form class="row"><input type="text" placeholder="Ask anything about this section" aria-label="Question for the tutor"><button class="pri">Ask</button></form></div>
+    </article>`; }).join("")}</section>`).join("");
+  app.insertAdjacentHTML("beforeend", html);
+  app.querySelectorAll("article.page").forEach((a) => {
+    const l = w.lessons.find((x) => x.id === a.dataset.l), s = l.sections[+a.dataset.i];
+    a.addEventListener("click", (e) => {
+      const act = e.target.closest("button")?.dataset.act; if (!act) return;
+      if (act === "show") { a.querySelector(".ans").hidden = false; e.target.remove(); }
+      if (act === "read") { const k = a.dataset.k; P.read[k] = !P.read[k]; save(); e.target.textContent = P.read[k] ? "✓ Understood" : "Mark as understood"; e.target.classList.toggle("done", !!P.read[k]); pill(); }
+      if (act === "tutor") { const t = a.querySelector(".tutor"); t.hidden = !t.hidden; t.querySelector("input").focus(); }
+      if (act === "simpler") ask(a, w, l, s, "Explain this section again, more simply, with a fresh everyday example. Then give me one quick question to check I got it.");
+    });
+    a.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const i = e.target.querySelector("input"); if (i.value.trim()) ask(a, w, l, s, i.value.trim()); i.value = ""; });
+  });
+}
+
+const chats = {};
+async function ask(a, w, l, s, q) {
+  const box = a.querySelector(".tutor"), msg = box.querySelector(".msg"); box.hidden = false;
+  const sample = await window.claude?.use?.("sample");
+  if (!sample) { msg.textContent = "The tutor isn't available in this view. Open the notebook on claude.ai to ask questions."; return; }
+  const key = a.dataset.k; const hist = (chats[key] ||= []); hist.push({ role: "user", content: q });
+  const context = `You are a patient, encouraging tutor for a school student. Teach ONLY from the material below, add simple examples, and be accurate. Keep answers under 200 words, plain text, use $...$ for math.\n\nWEEK: ${w.title}\nLESSON: ${l.title} (${l.subject || ""})\nSECTION: ${s.heading}\n${s.body}\n\nSource facts for this section:\n${(s.covers || []).map((c) => "- " + (w.coverage.find((x) => x.id === c)?.item || "")).join("\n")}`;
+  const msgs = [{ role: "user", content: context + "\n\nStudent: " + hist[0].content }, ...hist.slice(1)];
+  msg.textContent = "Thinking…";
+  try { const r = await sample(msgs, { cache: false, onText: ({ text }) => { msg.textContent = text; } }); msg.textContent = r.text; hist.push({ role: "assistant", content: r.text }); math(msg); }
+  catch (e) { hist.pop(); msg.textContent = e?.code === "rate_limited" ? "The tutor is busy; try again in a minute." : e?.code === "not_granted" ? "The tutor isn't enabled for this page." : "The tutor couldn't answer just now."; }
+}
+
+// Spaced repetition (SM-2, simplified). grade: 0 Again, 1 Hard, 2 Good, 3 Easy
+function grade(k, g) {
+  const c = P.cards[k] || { ease: 2.5, interval: 0, reps: 0, lapses: 0 };
+  if (g === 0) { c.reps = 0; c.lapses++; c.interval = 1; c.ease = Math.max(1.3, c.ease - 0.2); }
+  else { c.reps++; c.ease = Math.max(1.3, c.ease + [0, -0.15, 0, 0.15][g]);
+    c.interval = c.reps === 1 ? [0, 1, 2, 4][g] : Math.round(c.interval * (g === 1 ? 1.2 : g === 2 ? c.ease : c.ease * 1.3)) || 1; }
+  c.due = today() + c.interval * DAY; c.last = g; c.seen = Date.now(); P.cards[k] = c; save();
+}
+// all: every card in scope; label: shown on each card in the cross-week review
+function cards(all, crossWeek) {
+  let queue = all.filter(({ w, f }) => isDue(cardKey(w.id, f.id))), i = 0, shown = false;
+  const host = document.createElement("div"); app.append(host);
+  const draw = () => {
+    if (i >= queue.length) {
+      host.innerHTML = `<div class="page"><h2>Done for now</h2><p class="muted">${queue.length ? "Nice work. Cards come back just before you would forget them." : "No cards are due here today."}</p>
+        ${crossWeek ? "" : `<div class="row"><button id="again">Practise all ${all.length} cards anyway</button></div>`}</div>`;
+      $("#again")?.addEventListener("click", () => { queue = all.slice(); i = 0; draw(); }); pill(); return;
+    }
+    const { w, f } = queue[i];
+    host.innerHTML = `<p class="muted small">Card ${i + 1} of ${queue.length}${crossWeek ? " · " + esc(w.title) : ""}</p>
+      <div class="page card" tabindex="0" role="button" aria-label="Flip card"><div class="face body">${md(shown ? f.back : f.front)}</div>${shown ? "" : '<p class="muted small">Say the answer, then tap to flip</p>'}</div>
+      ${shown ? `<div class="rate">${["Again", "Hard", "Good", "Easy"].map((n, g) => `<button data-g="${g}">${n}<small>${["tomorrow", "soon", "in a few days", "much later"][g]}</small></button>`).join("")}</div>` : ""}`;
+    const c = host.querySelector(".card"); math(c);
+    const flip = () => { shown = !shown; draw(); host.querySelector(shown ? "[data-g='2']" : ".card")?.focus(); };
+    c.addEventListener("click", flip);
+    c.addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } });
+    host.querySelectorAll("[data-g]").forEach((b) => b.addEventListener("click", () => { grade(cardKey(w.id, f.id), +b.dataset.g); i++; shown = false; draw(); host.querySelector(".card")?.focus(); }));
+  };
+  draw();
+}
+
+function quiz(w) {
+  const host = document.createElement("div"); app.append(host);
+  host.innerHTML = w.quiz.map((q, n) => { const r = P.quiz[`${w.id}/${q.id}`];
+    return `<div class="page" data-q="${esc(q.id)}"><p class="muted small">Question ${n + 1} of ${w.quiz.length}${r ? ` · last time ${r.last ? "right" : "missed"}` : ""}</p>
+      <div class="body">${md(q.q)}</div>
+      ${q.type === "mcq" ? q.options.map((o, j) => `<button class="opt" data-j="${j}">${md(o).replace(/^<p>|<\/p>$/g, "")}</button>`).join("")
+        : `<textarea rows="3" aria-label="Your answer" placeholder="Write your answer"></textarea><div class="row"><button class="pri" data-act="check">Check</button></div>`}
+      <div class="fb" hidden></div></div>`; }).join("") + `<div class="page"><h3 id="score"></h3><div class="row"><button id="reset">Clear my answers and retry</button></div></div>`;
+  const record = (q, ok) => { const k = `${w.id}/${q.id}`, r = P.quiz[k] || { right: 0, wrong: 0 }; ok ? r.right++ : r.wrong++; r.last = ok; r.at = Date.now(); P.quiz[k] = r; save(); score(); };
+  const score = () => { const s = weekStats(w); $("#score").textContent = `Score: ${s.right} of ${w.quiz.length} right (${s.quizDone} answered)`; };
+  host.querySelectorAll("[data-q]").forEach((box) => {
+    const q = w.quiz.find((x) => x.id === box.dataset.q), fb = box.querySelector(".fb");
+    const explain = (ok, extra = "") => { fb.hidden = false; fb.innerHTML = `<p class="verdict ${ok ? "ok" : "no"}">${ok ? "Correct" : "Not quite"}</p>${extra}<div class="body">${md(q.explain)}</div>`; math(fb); };
+    box.querySelectorAll(".opt").forEach((b) => b.addEventListener("click", () => {
+      if (!fb.hidden) return; const ok = +b.dataset.j === q.answer;
+      b.classList.add(ok ? "right" : "wrong"); box.querySelector(`[data-j="${q.answer}"]`).classList.add("right"); record(q, ok); explain(ok);
+    }));
+    box.querySelector('[data-act="check"]')?.addEventListener("click", (e) => {
+      e.target.remove(); fb.hidden = false;
+      fb.innerHTML = `<p><strong>Model answer:</strong></p><div class="body">${md(q.answer)}</div><div class="row"><button data-s="1">I got it right</button><button data-s="0">I missed it</button></div>`; math(fb);
+      fb.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => { const ok = b.dataset.s === "1"; record(q, ok); explain(ok, `<div class="body"><p><strong>Model answer:</strong></p>${md(q.answer)}</div>`); }));
+    });
+  });
+  $("#reset").addEventListener("click", () => { w.quiz.forEach((q) => { if (P.quiz[`${w.id}/${q.id}`]) P.quiz[`${w.id}/${q.id}`].last = undefined; }); save(); route(); });
+  score(); math(host);
+}
+
+function sheet(w) {
+  app.insertAdjacentHTML("beforeend", (w.cheatsheet || []).map((c) => `<div class="page"><h2>${esc(c.subject)}</h2><div class="body"><ul>${c.points.map((p) => `<li>${md(p).replace(/^<p>|<\/p>$/g, "")}</li>`).join("")}</ul></div></div>`).join("") || '<p class="muted">No cheat sheet for this week.</p>');
+}
+function coverage(w) {
+  const src = Object.fromEntries(w.sources.map((s) => [s.id, s.name]));
+  const where = (id) => w.lessons.flatMap((l) => l.sections.map((s, i) => (s.covers || []).includes(id) ? `${l.title} §${i + 1}` : null)).filter(Boolean).join("; ");
+  app.insertAdjacentHTML("beforeend", `<p class="muted">Every fact, rule, method and example found in this week's files, where it came from, and where it's taught. Nothing on this list is skipped.</p>
+    <div class="page"><table class="stack"><thead><tr><th>#</th><th>Item</th><th>Source</th><th>Taught in</th></tr></thead><tbody>
+    ${w.coverage.map((c) => `<tr><td>${esc(c.id)}</td><td>${esc(c.item)}</td><td>${esc(src[c.source] || c.source)}${c.where ? ", " + esc(c.where) : ""}</td><td>${esc(where(c.id))}</td></tr>`).join("")}</tbody></table></div>
+    <h2 style="margin-top:28px">Source files</h2><div class="page"><ul>${w.sources.map((s) => `<li>${esc(s.name)}${s.kind ? ` <span class="muted small">(${esc(s.kind)})</span>` : ""}</li>`).join("")}</ul></div>`);
+}
+
+async function route() {
+  const h = location.hash.slice(1) || "home";
+  try {
+    if (!INDEX.length) await loadIndex();
+    if (h === "review") { app.innerHTML = `<p class="small"><a href="#home">← All weeks</a></p><h1>Today's review</h1>`; cards(await allDue(), true); }
+    else if (h.startsWith("w-")) {
+      const m = INDEX.find((x) => h.startsWith(`w-${x.id}-`)); if (!m) { location.hash = "home"; return; }
+      const w = await week(m.id), tab = h.slice(`w-${m.id}-`.length);
+      app.innerHTML = tabs(w, tab);
+      if (tab === "cards") cards(w.flashcards.map((f) => ({ w, f })), false);
+      else if (tab === "quiz") quiz(w); else if (tab === "sheet") sheet(w); else if (tab === "coverage") coverage(w); else learn(w);
+    } else await home();
+    math(app); pill(); window.scrollTo(0, 0);
+  } catch (e) { app.innerHTML = `<div class="page"><h2>The notebook couldn't load</h2><p class="muted">The week files didn't arrive. Reload the page to try again.</p></div>`; }
+}
+window.addEventListener("hashchange", route);
+route();
+}
+</script>
+</body>
+</html>

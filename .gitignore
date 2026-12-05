@@ -6,3 +6,5 @@ dist/
 # Base44-generated agent skill docs (vendored tooling, not our source)
 .agents/
 skills-lock.json
+
+study/.work/
