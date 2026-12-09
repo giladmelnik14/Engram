@@ -3,7 +3,7 @@
 // It goes through the real Garmin parser, not a shortcut.
 
 import { randomUUID } from 'node:crypto';
-import { toDay } from './engine/dates.ts';
+import { localDay } from './engine/dates.ts';
 import { allSessions } from './engine/plan.ts';
 import type { GarminActivitySummary } from './providers/garmin.ts';
 import type { Athlete, SessionType, TrainingPlan } from './types.ts';
@@ -33,7 +33,7 @@ const PACE_S_PER_KM: Record<SessionType, number> = {
 };
 
 export function simulateGarminPush(athlete: Athlete, plan: TrainingPlan | undefined, scenario: SimScenario, now: Date) {
-  const today = toDay(now);
+  const today = localDay(now, athlete.timezone);
   const planned = plan
     ? allSessions(plan).find((s) => s.date === today && s.type !== 'rest' && (s.status === 'planned' || s.status === 'modified'))
     : undefined;

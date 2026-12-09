@@ -1,0 +1,23 @@
+# XcodeGen spec: `brew install xcodegen && xcodegen` generates StrideCoach.xcodeproj.
+name: StrideCoach
+options:
+  bundleIdPrefix: com.example.stridecoach
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  StrideCoach:
+    type: application
+    platform: iOS
+    sources: [StrideCoach]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.stridecoach
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_ENTITLEMENTS: StrideCoach/StrideCoach.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSHealthShareUsageDescription: "Stride Coach reads your finished workouts so it can check in with you and adapt your training plan."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        # The server the app talks to. Override per configuration.
+        INFOPLIST_KEY_StrideServerURL: "https://your-server.example.com"

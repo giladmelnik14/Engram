@@ -2,11 +2,12 @@
 
 const state = {
   athlete: null,
+  me: null, // /api/me: email, simulator, integrations, vapidPublicKey, devicePaired
   simulator: false,
   plan: null,
   pending: [],
   lastResult: null,
-  view: 'week', // 'week' | 'plan' | 'devices'
+  view: 'week', // 'week' | 'plan' | 'settings'
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -16,10 +17,11 @@ const sheet = $('#sheet');
 // ---- API ----------------------------------------------------------------------
 
 async function api(method, path, body) {
+  const write = method !== 'GET';
   const res = await fetch(path, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
+    headers: write ? { 'content-type': 'application/json' } : {},
+    body: write ? JSON.stringify(body ?? {}) : undefined,
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -31,11 +33,10 @@ async function api(method, path, body) {
 }
 
 async function refresh() {
-  const id = state.athlete.id;
   const [plan, pending, recent] = await Promise.all([
-    api('GET', `/api/athletes/${id}/plan`),
-    api('GET', `/api/athletes/${id}/checkins?status=pending`),
-    api('GET', `/api/athletes/${id}/checkins`),
+    api('GET', '/api/me/plan'),
+    api('GET', '/api/me/checkins?status=pending'),
+    api('GET', '/api/me/checkins'),
   ]);
   state.plan = plan;
   state.pending = pending;
@@ -46,10 +47,8 @@ async function refresh() {
 // ---- Helpers --------------------------------------------------------------------
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const todayStr = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: state.athlete?.timezone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const dayLabel = (day, opts = { weekday: 'short', day: 'numeric', month: 'short' }) =>
   new Date(`${day}T12:00:00`).toLocaleDateString(undefined, opts);
 const addDays = (day, n) => {
@@ -82,9 +81,9 @@ function render() {
     ${state.pending.map(pendingCard).join('')}
     ${todayCard()}
     <nav class="tabs" role="tablist">
-      ${tab('week', 'Next 7 days')}${tab('plan', 'Full plan')}${tab('devices', 'Devices')}
+      ${tab('week', 'Next 7 days')}${tab('plan', 'Full plan')}${tab('settings', 'Settings')}
     </nav>
-    <section id="view">${state.view === 'week' ? weekView() : state.view === 'plan' ? planView() : devicesView()}</section>
+    <section id="view">${state.view === 'week' ? weekView() : state.view === 'plan' ? planView() : settingsView()}</section>
     ${state.lastResult ? lastResultCard(state.lastResult) : ''}
     ${state.simulator ? simulatorCard() : ''}
   `;
@@ -175,31 +174,62 @@ function planView() {
     <button class="btn ghost" data-action="new-plan">Start a new plan</button>`;
 }
 
-function devicesView() {
+function settingsView() {
   const a = state.athlete;
+  const me = state.me;
+  const provider = (id, name, blurb) => {
+    const linked = a.links?.[id];
+    const available = me.integrations?.[id];
+    return `
+      <div class="card flat">
+        <div class="row between"><h3>${name}</h3>${linked ? '<span class="badge completed">Connected</span>' : ''}</div>
+        <p class="muted">${blurb}</p>
+        ${
+          linked
+            ? `<button class="btn" data-disconnect="${id}">Disconnect</button>`
+            : available
+              ? `<a class="btn primary link" href="/api/me/connect/${id}">Connect ${name}</a>`
+              : `<p class="small muted">Not set up on this server yet.</p>`
+        }
+      </div>`;
+  };
+  const pushState = pushStatus();
   return `
+    ${provider('garmin', 'Garmin', 'Finished activities arrive automatically when your watch syncs with Garmin Connect.')}
+    ${provider('strava', 'Strava', 'Works with any device that syncs to Strava: COROS, Polar, Wahoo, Suunto and more.')}
     <div class="card flat">
-      <h3>Garmin</h3>
-      <p class="muted">Garmin Connect pushes each finished activity to <code>/webhooks/garmin</code>. Link your Garmin user ID so workouts reach you.</p>
-      <form class="inline" data-form="garmin">
-        <input name="garminUserId" value="${esc(a.links?.garmin ?? '')}" placeholder="Garmin user ID" aria-label="Garmin user ID" />
+      <div class="row between"><h3>Apple Watch</h3>${me.devicePaired ? '<span class="badge completed">Paired</span>' : ''}</div>
+      <p class="muted">Install the Stride Coach iPhone app and sign in. It pairs itself and sends finished workouts from Apple Health here.</p>
+      ${me.devicePaired ? '<button class="btn" data-action="unpair">Unpair iPhone</button>' : ''}
+    </div>
+    <div class="card flat">
+      <h3>Notifications</h3>
+      <p class="muted">Get a nudge on this device when a workout finishes, even when the app is closed.</p>
+      ${
+        pushState === 'unsupported'
+          ? '<p class="small muted">This browser does not support notifications. On iPhone, add Stride Coach to your Home Screen first.</p>'
+          : pushState === 'denied'
+            ? '<p class="small muted">Notifications are blocked for this site in your browser settings.</p>'
+            : `<button class="btn" data-action="push" ${me.vapidPublicKey ? '' : 'disabled'}>${state.pushOn ? 'Turn off on this device' : 'Turn on'}</button>`
+      }
+    </div>
+    <div class="card flat">
+      <h3>Profile</h3>
+      <form class="stack" data-form="profile">
+        <label>Name <input name="name" value="${esc(a.name)}" maxlength="80" /></label>
+        <div class="inline">
+          <label>Max HR <input name="maxHr" type="number" min="120" max="230" value="${esc(a.maxHr ?? '')}" /></label>
+          <label>Resting HR <input name="restingHr" type="number" min="30" max="100" value="${esc(a.restingHr ?? '')}" /></label>
+        </div>
+        <label>Time zone <input name="timezone" value="${esc(a.timezone)}" list="tz-list" /></label>
+        <datalist id="tz-list">${timeZones().map((z) => `<option value="${esc(z)}">`).join('')}</datalist>
         <button class="btn">Save</button>
       </form>
     </div>
-    <div class="card flat">
-      <h3>Apple Watch</h3>
-      <p class="muted">The Stride Coach iPhone app watches HealthKit for finished workouts and sends them to <code>/webhooks/apple</code>. Paste this device token into the app once.</p>
-      <div class="inline"><input readonly id="device-token" value="••••••••••••••••" aria-label="Device token" /><button class="btn" data-action="reveal-token">Reveal</button></div>
-    </div>
-    <div class="card flat">
-      <h3>Heart rate</h3>
-      <form class="inline" data-form="hr">
-        <label>Max HR <input name="maxHr" type="number" min="120" max="230" value="${esc(a.maxHr ?? '')}" /></label>
-        <label>Resting <input name="restingHr" type="number" min="30" max="100" value="${esc(a.restingHr ?? '')}" /></label>
-        <button class="btn">Save</button>
-      </form>
-    </div>`;
+    <div class="row between small muted"><span>Signed in as ${esc(me.email)}</span><button class="btn ghost small" data-action="logout">Sign out</button></div>`;
 }
+
+const timeZones = () => (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []);
 
 function simulatorCard() {
   return `
@@ -248,6 +278,40 @@ function rec(r) {
 
 // ---- Setup ---------------------------------------------------------------------------
 
+function renderAuth(mode = 'signup', error = '') {
+  const signup = mode === 'signup';
+  app.innerHTML = `
+    <article class="card auth">
+      <div class="eyebrow">${signup ? 'Welcome' : 'Welcome back'}</div>
+      <h2>${signup ? 'Training that listens to you' : 'Sign in'}</h2>
+      ${signup ? '<p class="muted">Connect your watch, check in after each workout, and get a plan that adapts to how you actually feel.</p>' : ''}
+      <form class="stack" data-auth="${mode}">
+        ${signup ? '<label>Name <input name="name" autocomplete="name" maxlength="80" required /></label>' : ''}
+        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
+        ${signup ? '<p class="small muted">At least 10 characters.</p>' : ''}
+        <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
+        <button class="btn primary">${signup ? 'Create account' : 'Sign in'}</button>
+      </form>
+      <p class="center small">${signup ? 'Already have an account?' : 'New here?'} <button class="btn ghost small" data-auth-switch="${signup ? 'login' : 'signup'}">${signup ? 'Sign in' : 'Create an account'}</button></p>
+    </article>`;
+  const form = app.querySelector('form[data-auth]');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      if (signup) await api('POST', '/api/auth/signup', { ...data, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      else await api('POST', '/api/auth/login', data);
+      await start();
+    } catch (err) {
+      renderAuth(mode, err.message);
+    }
+  };
+  app.querySelector('[data-auth-switch]').onclick = (e) => renderAuth(e.target.dataset.authSwitch);
+}
+
 function renderSetup() {
   const defaultDate = addDays(todayStr(), 7 * 14);
   app.innerHTML = `
@@ -259,7 +323,7 @@ function renderSetup() {
           ${['5k', '10k', 'half', 'marathon'].map((r, i) => `<label><input type="radio" name="race" value="${r}" ${i === 2 ? 'checked' : ''}/><span>${{ '5k': '5K', '10k': '10K', half: 'Half', marathon: 'Marathon' }[r]}</span></label>`).join('')}
         </fieldset>
         <label>Race date <input type="date" name="raceDate" required min="${addDays(todayStr(), 7)}" value="${defaultDate}" /></label>
-        <label>Days a week you can train <input type="range" name="daysPerWeek" min="3" max="7" value="5" oninput="this.nextElementSibling.value=this.value" /><output>5</output></label>
+        <label>Days a week you can train <input type="range" name="daysPerWeek" min="3" max="7" value="5" data-mirror /><output>5</output></label>
         <label>Running per week right now (minutes) <input type="number" name="currentWeeklyMin" min="0" max="1200" value="180" required /></label>
         <button class="btn primary">Create my plan</button>
       </form>
@@ -287,12 +351,13 @@ async function openCheckIn(id) {
         <div class="row between"><button class="btn ghost small" data-act="back" ${i === 0 ? 'disabled' : ''}>← Back</button>
           <span class="muted small">${i + 1} of ${qs.length}</span>
           <button class="btn ghost small" data-act="close" aria-label="Close">✕</button></div>
-        <div class="progress"><span style="width:${pct}%"></span></div>
+        <div class="progress"><span></span></div>
         <h2 class="q">${esc(q.prompt)}</h2>
         ${q.help ? `<p class="muted">${esc(q.help)}</p>` : ''}
         <div class="answer">${input(q, answers[q.id])}</div>
         <p class="error" hidden></p>
       </div>`;
+    sheet.querySelector('.progress span').style.width = `${pct}%`; // CSSOM, allowed by the CSP
     sheet.hidden = false;
     first = false;
     document.body.classList.add('locked');
@@ -390,7 +455,7 @@ function bind() {
       (b.onclick = async () => {
         b.disabled = true;
         try {
-          await api('POST', `/api/athletes/${state.athlete.id}/simulate`, { scenario: b.dataset.sim });
+          await api('POST', '/api/me/simulate', { scenario: b.dataset.sim });
         } catch (e) {
           toast(e.message);
         } finally {
@@ -400,12 +465,28 @@ function bind() {
   );
   const newPlan = app.querySelector('[data-action="new-plan"]');
   if (newPlan) newPlan.onclick = () => (confirm('Replace your current plan with a new one?') ? ((state.plan = null), renderSetup()) : null);
-  const reveal = app.querySelector('[data-action="reveal-token"]');
-  if (reveal)
-    reveal.onclick = async () => {
-      const { deviceToken } = await api('GET', `/api/athletes/${state.athlete.id}/device-token`);
-      $('#device-token').value = deviceToken;
-    };
+  app.querySelectorAll('[data-mirror]').forEach((r) => (r.oninput = () => (r.nextElementSibling.value = r.value)));
+  const on = (sel, fn) => app.querySelector(sel) && (app.querySelector(sel).onclick = fn);
+  on('[data-action="unpair"]', async () => {
+    if (!confirm('Unpair your iPhone? Apple Watch workouts will stop arriving until you sign in on the app again.')) return;
+    await api('DELETE', '/api/me/device-token');
+    state.me.devicePaired = false;
+    render();
+  });
+  on('[data-action="push"]', () => togglePush().then(render, (e) => toast(e.message)));
+  on('[data-action="logout"]', async () => {
+    await api('POST', '/api/auth/logout');
+    location.href = '/';
+  });
+  app.querySelectorAll('[data-disconnect]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (!confirm('Disconnect this account? New workouts from it will stop arriving.')) return;
+        await api('DELETE', `/api/me/connect/${b.dataset.disconnect}`);
+        delete state.athlete.links[b.dataset.disconnect];
+        render();
+      }),
+  );
 
   app.querySelectorAll('form[data-form]').forEach((f) => {
     f.onsubmit = async (e) => {
@@ -413,17 +494,18 @@ function bind() {
       const data = Object.fromEntries(new FormData(f));
       try {
         if (f.dataset.form === 'plan') {
-          await api('POST', `/api/athletes/${state.athlete.id}/plan`, {
+          await api('POST', '/api/me/plan', {
             ...data,
             daysPerWeek: Number(data.daysPerWeek),
             currentWeeklyMin: Number(data.currentWeeklyMin),
           });
           state.view = 'week';
           await refresh();
-          askNotificationPermission();
         } else {
-          const patch = f.dataset.form === 'hr' ? { maxHr: Number(data.maxHr), restingHr: Number(data.restingHr) } : data;
-          state.athlete = await api('PATCH', `/api/athletes/${state.athlete.id}`, patch);
+          const patch = { name: data.name, timezone: data.timezone };
+          if (data.maxHr) patch.maxHr = Number(data.maxHr);
+          if (data.restingHr) patch.restingHr = Number(data.restingHr);
+          state.athlete = await api('PATCH', '/api/me', patch);
           toast('Saved');
           render();
         }
@@ -437,7 +519,8 @@ function bind() {
 function listen() {
   const label = $('#live-label');
   const live = $('#live');
-  const es = new EventSource(`/api/athletes/${state.athlete.id}/events`);
+  live.hidden = false;
+  const es = new EventSource('/api/me/events');
   es.onopen = () => {
     live.classList.add('on');
     label.textContent = 'Watching for workouts';
@@ -449,7 +532,7 @@ function listen() {
   es.addEventListener('workout.finished', (e) => {
     const ev = JSON.parse(e.data);
     toast(`Workout finished: ${ev.title}. Time for a quick check-in.`);
-    if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+    if (!state.pushOn && 'Notification' in window && Notification.permission === 'granted' && document.hidden) {
       const n = new Notification('Workout finished', { body: `${ev.title} — tap to check in`, tag: ev.checkInId, icon: '/icon.svg' });
       n.onclick = () => {
         window.focus();
@@ -461,22 +544,79 @@ function listen() {
   es.addEventListener('plan.updated', () => refresh());
 }
 
-function askNotificationPermission() {
-  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+// ---- Web Push --------------------------------------------------------------------------------
+
+function pushStatus() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+  return Notification.permission;
+}
+
+const b64ToBytes = (b64) => {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+};
+
+async function currentSubscription() {
+  if (pushStatus() === 'unsupported') return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+
+async function togglePush() {
+  const existing = await currentSubscription();
+  if (existing) {
+    await api('DELETE', '/api/me/push-subscriptions', { endpoint: existing.endpoint });
+    await existing.unsubscribe();
+    state.pushOn = false;
+    toast('Notifications turned off on this device');
+    return;
+  }
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications were not allowed');
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(state.me.vapidPublicKey) });
+  await api('POST', '/api/me/push-subscriptions', sub.toJSON());
+  state.pushOn = true;
+  toast("Notifications on. We'll ping you when a workout finishes.");
 }
 
 // ---- Boot ----------------------------------------------------------------------------------
 
+async function start() {
+  try {
+    state.me = await api('GET', '/api/me');
+  } catch (e) {
+    if (e.status === 401) return renderAuth(new URLSearchParams(location.search).has('login') ? 'login' : 'signup');
+    throw e;
+  }
+  state.athlete = state.me.athlete;
+  state.simulator = state.me.simulator;
+  state.pushOn = !!(await currentSubscription().catch(() => null));
+  await refresh();
+  listen();
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('connected')) {
+    toast(`${params.get('connected') === 'garmin' ? 'Garmin' : 'Strava'} connected. New workouts will appear here automatically.`);
+    state.view = 'settings';
+    render();
+  }
+  if (params.get('connect_error')) {
+    toast(params.get('connect_error'), 7000);
+    state.view = 'settings';
+    render();
+  }
+  if (params.get('checkin')) openCheckIn(params.get('checkin')).catch((e) => toast(e.message));
+  if ([...params.keys()].length) history.replaceState(null, '', '/');
+}
+
 (async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // The service worker asks us to open a check-in when a notification is tapped.
+  navigator.serviceWorker?.addEventListener('message', (e) => {
+    if (e.data?.type === 'open-checkin') openCheckIn(e.data.checkInId).catch((err) => toast(err.message));
+  });
   try {
-    const { athlete, simulator } = await api('GET', '/api/bootstrap');
-    state.athlete = athlete;
-    state.simulator = simulator;
-    await refresh();
-    listen();
-    const deepLink = new URLSearchParams(location.search).get('checkin');
-    if (deepLink) openCheckIn(deepLink);
+    await start();
   } catch (e) {
     app.innerHTML = `<p class="error center">Could not reach the server: ${esc(e.message)}</p>`;
   }

@@ -4,7 +4,7 @@ import { estimateRpeFromHr, readiness } from '../src/engine/load.ts';
 import { buildQuestions, validateAnswers, visibleQuestions } from '../src/engine/questions.ts';
 import type { Athlete, PlannedSession, Workout } from '../src/types.ts';
 
-const athlete: Athlete = { id: 'a', name: 'A', maxHr: 190, links: {}, deviceToken: 't' };
+const athlete: Athlete = { id: 'a', userId: 'u', name: 'A', timezone: 'UTC', maxHr: 190, links: {} };
 const workout = (minutes: number, avgHr: number): Workout => ({
   id: 'w',
   athleteId: 'a',

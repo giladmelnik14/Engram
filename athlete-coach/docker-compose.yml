@@ -1,0 +1,15 @@
+# Local Postgres for development and tests:
+#   docker compose up -d
+#   DATABASE_URL=postgres://stride:stride@localhost:5432/stride npm start
+#   TEST_DATABASE_URL=postgres://stride:stride@localhost:5432/stride npm test
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: stride
+      POSTGRES_PASSWORD: stride
+      POSTGRES_DB: stride
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+volumes:
+  pgdata:

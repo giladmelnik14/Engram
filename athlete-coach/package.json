@@ -4,7 +4,9 @@
   "private": true,
   "description": "Detects finished workouts from Garmin and Apple Watch, checks in with the athlete, adapts the training plan and recommends next actions.",
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
@@ -14,6 +16,12 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
+    "@types/web-push": "^3.6.4",
     "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "web-push": "^4.0.0"
   }
 }

@@ -1,13 +1,13 @@
 # Stride Coach
 
-A training companion for runners. It notices when a workout finishes on a **Garmin** or **Apple Watch**, asks a few questions about how it went, **adjusts the upcoming training plan** and **recommends what to do next**.
+A training companion for runners. It notices when a workout finishes on a **Garmin**, an **Apple Watch**, or anything that syncs to **Strava**. Then it asks a few questions about how the session went, **adjusts the upcoming training plan** and **recommends what to do next**.
 
 ```
- Garmin watch ──sync──▶ Garmin Connect ──push──▶ POST /webhooks/garmin ┐
-                                                                       ├─▶ ingest ─▶ match to plan ─▶ open check-in ─▶ live prompt (SSE + notification)
- Apple Watch ──HealthKit──▶ iPhone companion ──▶ POST /webhooks/apple  ┘
-                                                                                          │
-                     answers ─▶ load + readiness ─▶ flags ─▶ plan adjustments + recommendations
+ Garmin watch ─sync─▶ Garmin Connect ─push/ping─▶ /webhooks/garmin ┐
+ Any device ──sync─▶ Strava ──────────event────▶ /webhooks/strava ├─▶ dedupe ─▶ match to plan (athlete's time zone) ─▶ open check-in
+ Apple Watch ─HealthKit─▶ iPhone app ──────────▶ /webhooks/apple  ┘                                                        │
+                                                                                     Web Push · iPhone notification · live SSE ◀─┘
+                       answers ─▶ load + readiness ─▶ flags ─▶ plan adjustments + recommendations
 ```
 
 ## Run it
@@ -16,76 +16,81 @@ Requires Node 22.18+ (it runs the TypeScript directly, with no build step).
 
 ```bash
 cd athlete-coach
-npm install        # dev tools only (TypeScript); the server has no runtime dependencies
-npm start          # http://localhost:8787
-npm test           # 25 tests: engine, providers, coaching loop, HTTP
+npm install
+npm start                      # http://localhost:8787, in-memory store saved to data/db.json
+npm test                       # 51 tests (59 with TEST_DATABASE_URL set, adding the Postgres suite)
 npm run typecheck
 ```
 
-Open the app, create a plan, then use the **Device simulator** card. It builds the same payload a Garmin watch pushes and sends it through the real Garmin parser, so you can walk through the whole loop without hardware.
+With Postgres:
 
-## How it works
+```bash
+docker compose up -d
+DATABASE_URL=postgres://stride:stride@localhost:5432/stride npm start          # migrations run on start
+TEST_DATABASE_URL=postgres://stride:stride@localhost:5432/stride npm test      # 59 tests, including Postgres
+```
 
-### 1. Detecting a finished workout
-| Source | Mechanism | Code |
-|---|---|---|
-| Garmin | Garmin Connect Developer Program, Activity API in **push** mode. Garmin POSTs activity summaries when the watch syncs. Ingest is idempotent (dedupes on `summaryId`) because Garmin retries. | `src/providers/garmin.ts` |
-| Apple Watch | HealthKit has no server API. The iPhone companion uses `HKObserverQuery` with background delivery and an anchored query, then POSTs new workouts with the athlete's device token. | `ios/WorkoutSync.swift`, `src/providers/apple.ts` |
+Create an account, set a goal, then use the **Device simulator** card to fake a watch sync and walk through the loop. Production configuration is in [`.env.example`](.env.example).
 
-Each new workout is matched to the planned session for that day (same day, compatible sport, closest duration). Earlier sessions that never got a workout are marked missed. A check-in opens, and the app is told live over Server-Sent Events.
+## What's in it
 
-### 2. Asking questions
-The check-in adapts to what the device recorded (`src/engine/questions.ts`):
-- Always: effort (RPE 1–10), leg soreness, pain, sleep, energy
-- If the session was planned: *did you do it as planned / cut short / more / different?*
-- If pain is reported: location, severity and *did it change how you moved?*
-- If heart rate was high for an easy session: *hot, hilly, unwell or stressed?*
-- If the session was 75 minutes or longer: *did you fuel during it?*
+| Area | Where |
+|---|---|
+| Accounts: email + scrypt password, httpOnly session cookie, login rate limit, every athlete route scoped to `/api/me` | `src/auth.ts`, `src/app.ts` |
+| Storage: async `Repo` interface, with Postgres (migrations, transactions, per-athlete advisory locks) and an in-memory version for dev and tests | `src/repo/`, `migrations/` |
+| Garmin: OAuth 2.0 PKCE linking, push and ping webhooks, deregistration, permission changes, token refresh | `src/integrations/integrations.ts`, `src/providers/garmin.ts` |
+| Strava: OAuth linking, webhook validation, activity events, deauthorization, token refresh | same, plus `src/providers/strava.ts` |
+| Apple Watch: iPhone app (SwiftUI shell around the web app, HealthKit background delivery, automatic pairing, local notifications) | `ios/` |
+| Web Push: VAPID, subscriptions limited to real push services, dead subscriptions pruned | `src/push.ts`, `web/sw.js` |
+| Coaching engine: questions, load and readiness, adjustment rules, recommendations, plan generator | `src/engine/` |
+| Web app (PWA) | `web/` |
 
-### 3. Adjusting the plan
-- **Load** (`src/engine/load.ts`): session-RPE × minutes, estimated from heart rate until the athlete answers. It tracks 7-day acute load, 28-day chronic load and their ratio (ACWR, only once there are 3 weeks of history). **Readiness** (0–100) combines sleep, energy, soreness, pain and load.
-- **Rules** (`src/engine/adjust.ts`) run from most to least protective, and each session changes at most once per check-in:
+### Detecting a finished workout
+- **Garmin** pushes activity summaries, or sends a callback URL (ping mode) that we fetch. We only ever call back to Garmin's own API host.
+- **Strava** sends an event. We acknowledge it immediately, as Strava requires an answer within 2 seconds, then fetch the activity in the background.
+- **Apple Watch:** the iPhone app wakes on HealthKit background delivery and uploads new workouts with its device token. Only a hash of the token is stored.
+- **Duplicates:** the same run often arrives twice, once from the watch maker and once from Strava. A workout from another provider that starts within 3 minutes and has a similar duration is recorded as a duplicate and opens no second check-in.
+- Workouts are matched to plan days in the **athlete's time zone**.
 
-| Signal | Change |
+### Asking, adapting, recommending
+- **Questions.** The check-in adapts to the session: effort, soreness, pain (with location, severity and gait follow-ups), sleep and energy. It also asks "as planned?" when a session was planned, about heat or hills when heart rate was high on an easy day, and about fueling on runs of 75 minutes or more.
+- **Load and readiness.** Load is session-RPE × minutes, estimated from heart rate until the athlete answers. The acute:chronic workload ratio (ACWR) is used once there are 3 weeks of history.
+
+| Signal | Change to the plan |
 |---|---|
 | Significant pain (≥5/10 or changed gait) | Next day rest, day after cross-training, no hard running this week |
 | Minor pain | Next hard session within 3 days → easy, 20% shorter |
 | ACWR > 1.5 | Coming week −20%, first quality session → easy |
-| Low readiness | Tomorrow's quality session moves 2–3 days later (swapped with an easy day) |
-| Effort above plan for several sessions (overreaching) | Next quality session → easy |
+| Low readiness | Tomorrow's quality session moves 2–3 days later |
+| Effort above plan for several sessions | Next quality session → easy |
 | One session much harder than planned | Next quality session within 2 days is softened. Ignored if heat or terrain explains it |
-| Consistently easier than planned, fresh, load steady | Next long run +10% (max +15 min) |
+| Consistently easier than planned, fresh | Next long run +10% (max +15 min) |
 
-Every change records the before and after values and a plain-language reason, which the app shows next to the session.
+Every change records the before and after values and a plain-language reason. Recommendations cover refueling, hydration, sleep, mobility, fueling practice, and injury guidance that sends the athlete to a physio when pain persists.
 
-### 4. Recommendations
-`src/engine/recommend.ts` covers refueling (scaled to duration and intensity), hydration (electrolytes when hot), sleep, mobility, fueling practice on long runs, injury guidance that sends the athlete to a physio when pain persists, and "don't make up missed minutes."
+## Security notes
+- Passwords use scrypt. Session and device tokens are stored only as SHA-256 hashes.
+- **CSRF:** state-changing API calls must send JSON, and sessions use SameSite=Lax cookies.
+- **CSP:** `script-src 'self'`, with no inline scripts or styles.
+- OAuth `state` is single-use, expires after 10 minutes, and is bound to the signed-in athlete, so a link can't be planted in someone else's account.
+- **No SSRF through webhooks:** Garmin ping callbacks only go to Garmin's API host, and push endpoints are restricted to the browsers' push services.
+- Garmin webhooks require `?secret=`, because Garmin doesn't sign requests. Strava events are filtered by subscription id, and the activity is always re-fetched from Strava with our own token.
 
-### Plans
-`src/engine/plan.ts` generates a periodized plan (base → build → peak → taper) for 5K / 10K / half / marathon. Volume grows about 7% a week, every fourth week is a recovery week, the long run is on Sunday and quality sessions are on Tuesday and Thursday.
+## Provider setup
+- **Garmin:** apply to the [Connect Developer Program](https://developer.garmin.com/gc-developer-program/overview) and create an OAuth 2.0 (PKCE) app. Set the redirect URI to `PUBLIC_URL/oauth/garmin/callback`. In the portal, point the Activity push/ping, Deregistration and User Permissions endpoints to `PUBLIC_URL/webhooks/garmin?secret=GARMIN_WEBHOOK_SECRET`.
+  - ⚠ Garmin's docs were not reachable while this was written. The default authorize URL (`connect.garmin.com/oauth2Confirm`), token URL (`diauth.garmin.com/...`) and the deregistration and user-id paths come from Garmin's OAuth2 PKCE spec as I remember it, and public sources disagree on the token host. Check them against the spec in your developer portal; each one can be overridden in env.
+- **Strava:** create an API application, then create the webhook subscription once:
+  ```bash
+  curl -X POST https://www.strava.com/api/v3/push_subscriptions \
+    -F client_id=$STRAVA_CLIENT_ID -F client_secret=$STRAVA_CLIENT_SECRET \
+    -F callback_url=$PUBLIC_URL/webhooks/strava -F verify_token=$STRAVA_VERIFY_TOKEN
+  ```
+  Put the returned id in `STRAVA_SUBSCRIPTION_ID`. Review the [Strava API Agreement](https://www.strava.com/legal/api) before launch. It limits how athlete data may be used and shown (for example, to other users), and new apps start with a low athlete limit until Strava reviews them.
+- **Apple Watch:** see [`ios/README.md`](ios/README.md).
+- **Web Push:** run `npx web-push generate-vapid-keys` and set the `VAPID_*` variables. On iPhone, web push only works after the athlete adds the web app to the Home Screen; the native iPhone app uses local notifications instead.
 
-## API
-
-| | |
-|---|---|
-| `POST /webhooks/garmin?secret=…` | Garmin activity push |
-| `POST /webhooks/apple` | Apple Watch workouts (`Authorization: Bearer <deviceToken>`) |
-| `GET /api/bootstrap` | Current athlete (creates a demo athlete on first visit) |
-| `GET/POST /api/athletes/:id/plan` | Read / generate plan `{race, raceDate, daysPerWeek, currentWeeklyMin}` |
-| `GET /api/athletes/:id/checkins?status=pending` | Open check-ins |
-| `POST /api/checkins/:id/answers` | Submit answers → flags, load, adjustments, recommendations |
-| `GET /api/athletes/:id/events` | SSE stream: `workout.finished`, `checkin.completed`, `plan.updated` |
-| `POST /api/athletes/:id/simulate` | Dev only: fake a Garmin push `{scenario: as_planned\|hot_day\|long_run}` |
-
-Config: `PORT`, `DATA_FILE`, `GARMIN_WEBHOOK_SECRET`, `ENABLE_SIMULATOR` (on by default unless `NODE_ENV=production`).
-
-## Before production
-
-This is an MVP. These gaps are deliberate and still need work:
-- **User accounts.** The app is single-athlete with no login. The API trusts athlete ids in the URL. Add auth before exposing it.
-- **Garmin access.** This needs approval in the Garmin Connect Developer Program, OAuth to link each user (the code currently assumes the Garmin `userId` is already mapped), and handling for Garmin's deregistration and ping-mode callbacks.
-- **iOS app.** `ios/WorkoutSync.swift` is the HealthKit bridge only. It needs an Xcode project and UI, and it has **not been compiled** here.
-- **Push notifications.** Live prompts use SSE plus the browser Notification API, which works only while the app is open. Background alerts need Web Push (VAPID) or APNs from the iOS app.
-- **Timezones.** Workouts are matched to plan days by UTC date. Store the athlete's timezone and use it.
-- **Storage.** The JSON file store is single-process. Swap it for Postgres; the `Store` class is the only place that would change.
-- The guidance is general training advice, not medical advice.
+## Known limits
+- **iPhone app not compiled:** there was no Xcode in the environment where it was written.
+- **Single-process limits:** the login rate limiter, the SSE fan-out and background webhook work run in-process. To run more than one instance, move them to Redis or a queue.
+- **No account recovery:** there is no password reset or email verification yet.
+- **Not medical advice:** the guidance is general training advice.

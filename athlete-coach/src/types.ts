@@ -1,7 +1,10 @@
 // Core domain model. Everything the engine reasons about is normalized into
 // these shapes, whatever device or platform the data came from.
 
-export type Provider = 'garmin' | 'apple' | 'simulator';
+export type Provider = 'garmin' | 'apple' | 'strava' | 'simulator';
+
+/** Providers the athlete connects with OAuth; webhooks are routed by their user id. */
+export type LinkedProvider = 'garmin' | 'strava';
 
 export type Sport = 'run' | 'ride' | 'swim' | 'strength' | 'other';
 
@@ -22,6 +25,8 @@ export interface Workout {
   calories?: number;
   /** The planned session this workout was matched to, if any. */
   plannedSessionId?: string;
+  /** Set when another provider already delivered this same workout. */
+  duplicateOf?: string;
   receivedAt: string;
 }
 
@@ -84,13 +89,54 @@ export interface Goal {
 
 export interface Athlete {
   id: string;
+  userId: string;
   name: string;
+  /** IANA time zone, e.g. "Europe/London". Plan days are in this zone. */
+  timezone: string;
   maxHr?: number;
   restingHr?: number;
-  /** Provider user ids, used to route webhooks to the right athlete. */
-  links: Partial<Record<Provider, string>>;
-  /** Secret the Apple Watch companion app sends as a bearer token. */
-  deviceToken: string;
+  /** Connected provider user ids, for display. Tokens live in ProviderLink. */
+  links: Partial<Record<LinkedProvider, string>>;
+  /** SHA-256 of the token the iPhone app sends; the token itself is shown once. */
+  deviceTokenHash?: string;
+}
+
+export interface User {
+  id: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+/** An OAuth connection between an athlete and a provider account. */
+export interface ProviderLink {
+  provider: LinkedProvider;
+  providerUserId: string;
+  athleteId: string;
+  accessToken: string;
+  refreshToken?: string;
+  /** ISO time the access token expires. */
+  expiresAt?: string;
+  scope?: string;
+  /** Garmin user permissions, e.g. ACTIVITY_EXPORT. */
+  permissions?: string[];
+  connectedAt: string;
+}
+
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  athleteId: string;
+  keys: { p256dh: string; auth: string };
+  createdAt: string;
+}
+
+export interface OAuthState {
+  state: string;
+  athleteId: string;
+  provider: LinkedProvider;
+  /** PKCE code verifier (Garmin). */
+  verifier?: string;
+  expiresAt: string;
 }
 
 // ---- Check-ins -------------------------------------------------------------

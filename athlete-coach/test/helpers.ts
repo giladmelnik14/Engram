@@ -1,21 +1,37 @@
+import { randomUUID } from 'node:crypto';
+import { allSessions } from '../src/engine/plan.ts';
 import { EventBus } from '../src/events.ts';
+import { MemoryRepo } from '../src/repo/memory.ts';
 import { Coach } from '../src/services/coach.ts';
-import { Store } from '../src/store.ts';
-import type { Goal } from '../src/types.ts';
+import type { Goal, PlannedSession } from '../src/types.ts';
 
-export function setup(now = new Date('2026-12-09T18:00:00Z')) {
+export async function setup(now = new Date('2026-12-09T18:00:00Z'), timezone = 'UTC') {
   let clock = now;
-  const store = new Store(null);
+  const repo = new MemoryRepo();
   const bus = new EventBus();
-  const coach = new Coach(store, bus, () => clock);
-  const athlete = coach.createAthlete({ name: 'Test', maxHr: 190, links: { garmin: 'g-user-1' } });
+  const coach = new Coach(repo, bus, () => clock);
+  const userId = randomUUID();
+  await repo.createUser({ id: userId, email: `${userId}@test.dev`, passwordHash: 'x', createdAt: now.toISOString() });
+  const athlete = await coach.createAthlete({ userId, name: 'Test', timezone, maxHr: 190 });
+  await repo.saveLink({ provider: 'garmin', providerUserId: 'g-user-1', athleteId: athlete.id, accessToken: 't', connectedAt: now.toISOString() });
+
+  const plan = async () => (await repo.plan(athlete.id))!;
   return {
-    store,
+    repo,
     bus,
     coach,
     athlete,
+    plan,
     setNow(d: Date) {
       clock = d;
+    },
+    async session(date: string): Promise<PlannedSession> {
+      return allSessions(await plan()).find((s) => s.date === date)!;
+    },
+    async editSession(date: string, patch: Partial<PlannedSession>) {
+      const p = await plan();
+      Object.assign(allSessions(p).find((s) => s.date === date)!, patch);
+      await repo.savePlan(p);
     },
   };
 }

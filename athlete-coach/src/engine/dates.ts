@@ -28,3 +28,20 @@ export function weekdayIndex(day: string): number {
   const dow = new Date(`${day}T12:00:00Z`).getUTCDay();
   return (dow + 6) % 7;
 }
+
+/** Calendar day of an instant in an IANA time zone, as YYYY-MM-DD. */
+export function localDay(instant: Date | string, timeZone: string): string {
+  const d = typeof instant === 'string' ? new Date(instant) : instant;
+  // en-CA formats as YYYY-MM-DD.
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
+export function isValidTimeZone(tz: unknown): tz is string {
+  if (typeof tz !== 'string' || !tz) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
