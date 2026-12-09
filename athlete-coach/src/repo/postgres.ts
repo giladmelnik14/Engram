@@ -8,6 +8,8 @@ import type {
   Athlete,
   CheckIn,
   CheckInStatus,
+  EmailToken,
+  Job,
   LinkedProvider,
   OAuthState,
   ProviderLink,
@@ -84,7 +86,8 @@ export class PgRepo implements Repo {
       throw e;
     }
   }
-  private userSql = `SELECT jsonb_build_object('id', id, 'email', email, 'passwordHash', password_hash, 'createdAt', created_at) AS data FROM users`;
+  private userSql = `SELECT jsonb_strip_nulls(jsonb_build_object('id', id, 'email', email, 'passwordHash', password_hash,
+    'createdAt', to_json(created_at), 'emailVerifiedAt', to_json(email_verified_at))) AS data FROM users`;
   async userByEmail(email: string) {
     return this.one<User>(`${this.userSql} WHERE email = $1`, [email]);
   }
@@ -100,6 +103,34 @@ export class PgRepo implements Repo {
   }
   async deleteSession(tokenHash: string) {
     await this.db.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
+  }
+
+  async deleteSessionsForUser(userId: string) {
+    await this.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+  }
+  async updateUser(u: User) {
+    await this.db.query('UPDATE users SET email = $2, password_hash = $3, email_verified_at = $4 WHERE id = $1', [
+      u.id,
+      u.email,
+      u.passwordHash,
+      u.emailVerifiedAt ?? null,
+    ]);
+  }
+  async deleteUser(id: string) {
+    // Everything else hangs off users with ON DELETE CASCADE.
+    await this.db.query('DELETE FROM users WHERE id = $1', [id]);
+  }
+  async putEmailToken(t: EmailToken) {
+    await this.db.query('INSERT INTO email_tokens(token_hash, user_id, kind, expires_at) VALUES ($1,$2,$3,$4)', [t.hash, t.userId, t.kind, t.expiresAt]);
+  }
+  async takeEmailToken(hash: string, kind: EmailToken['kind'], now: Date) {
+    const r = await this.db.query<{ user_id: string; expires_at: Date }>(
+      'DELETE FROM email_tokens WHERE token_hash = $1 AND kind = $2 RETURNING user_id, expires_at',
+      [hash, kind],
+    );
+    const row = r.rows[0];
+    if (!row || row.expires_at.getTime() <= now.getTime()) return undefined;
+    return { hash, kind, userId: row.user_id, expiresAt: row.expires_at.toISOString() };
   }
 
   // ---- Athletes ----
@@ -143,9 +174,9 @@ export class PgRepo implements Repo {
 
   async insertWorkout(w: Workout) {
     const r = await this.db.query(
-      `INSERT INTO workouts(id, athlete_id, provider, external_id, start_time, data) VALUES ($1,$2,$3,$4,$5,$6)
+      `INSERT INTO workouts(id, athlete_id, provider, external_id, start_time, received_at, data) VALUES ($1,$2,$3,$4,$5,$6,$7)
        ON CONFLICT (provider, external_id) DO NOTHING`,
-      [w.id, w.athleteId, w.provider, w.externalId, w.startTime, w],
+      [w.id, w.athleteId, w.provider, w.externalId, w.startTime, w.receivedAt, w],
     );
     return r.rowCount === 1;
   }
@@ -166,6 +197,20 @@ export class PgRepo implements Repo {
     );
   }
 
+  async workoutsFrom(provider: Workout['provider'], opts: { athleteId?: string; receivedBefore?: string; limit?: number } = {}) {
+    return this.rows<Workout>(
+      `SELECT data FROM workouts WHERE provider = $1 AND ($2::text IS NULL OR athlete_id = $2)
+       AND ($3::timestamptz IS NULL OR received_at < $3) ORDER BY received_at LIMIT $4`,
+      [provider, opts.athleteId ?? null, opts.receivedBefore ?? null, opts.limit ?? 10_000],
+    );
+  }
+  async deleteWorkout(id: string) {
+    await this.db.query('DELETE FROM workouts WHERE id = $1', [id]); // check-ins cascade
+  }
+  async checkInForWorkout(workoutId: string) {
+    return this.one<CheckIn>('SELECT data FROM checkins WHERE workout_id = $1 ORDER BY created_at LIMIT 1', [workoutId]);
+  }
+
   // ---- Plans ----
 
   async plan(athleteId: string) {
@@ -180,7 +225,7 @@ export class PgRepo implements Repo {
   async saveCheckIn(c: CheckIn) {
     await this.db.query(
       `INSERT INTO checkins(id, athlete_id, workout_id, status, created_at, data) VALUES ($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, data = EXCLUDED.data`,
+       ON CONFLICT (id) DO UPDATE SET workout_id = EXCLUDED.workout_id, status = EXCLUDED.status, data = EXCLUDED.data`,
       [c.id, c.athleteId, c.workoutId, c.status, c.createdAt, c],
     );
   }
@@ -227,6 +272,63 @@ export class PgRepo implements Repo {
     return this.one<OAuthState>('DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING data', [state, now]);
   }
 
+  // ---- Rate limits ----
+
+  async hitRateLimit(key: string, windowMs: number, now: Date) {
+    const r = await this.db.query<{ count: number }>(
+      `INSERT INTO rate_limits(key, count, reset_at) VALUES ($1, 1, $2::timestamptz + $3 * interval '1 millisecond')
+       ON CONFLICT (key) DO UPDATE SET
+         count    = CASE WHEN rate_limits.reset_at <= $2 THEN 1 ELSE rate_limits.count + 1 END,
+         reset_at = CASE WHEN rate_limits.reset_at <= $2 THEN EXCLUDED.reset_at ELSE rate_limits.reset_at END
+       RETURNING count`,
+      [key, now, windowMs],
+    );
+    return r.rows[0].count;
+  }
+  async resetRateLimit(key: string) {
+    await this.db.query('DELETE FROM rate_limits WHERE key = $1', [key]);
+  }
+
+  // ---- Jobs ----
+
+  async enqueueJob(kind: string, payload: unknown, runAt?: Date) {
+    await this.db.query('INSERT INTO jobs(kind, payload, run_at) VALUES ($1, $2, COALESCE($3, now()))', [kind, JSON.stringify(payload), runAt ?? null]);
+  }
+  async claimJob(now: Date, leaseMs: number): Promise<Job | undefined> {
+    const r = await this.db.query<{ id: string; kind: string; payload: unknown; run_at: Date; attempts: number }>(
+      `UPDATE jobs SET locked_until = $1::timestamptz + $2 * interval '1 millisecond', attempts = attempts + 1
+       WHERE id = (
+         SELECT id FROM jobs
+         WHERE failed_at IS NULL AND run_at <= $1 AND (locked_until IS NULL OR locked_until <= $1)
+         ORDER BY run_at, id
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING id, kind, payload, run_at, attempts`,
+      [now, leaseMs],
+    );
+    const j = r.rows[0];
+    return j ? { id: String(j.id), kind: j.kind, payload: j.payload, runAt: j.run_at.toISOString(), attempts: j.attempts } : undefined;
+  }
+  async completeJob(id: string) {
+    await this.db.query('DELETE FROM jobs WHERE id = $1', [id]);
+  }
+  async failJob(id: string, error: string, retryAt: Date | null) {
+    await this.db.query(
+      `UPDATE jobs SET last_error = $2, locked_until = NULL,
+         run_at = COALESCE($3, run_at), failed_at = CASE WHEN $3::timestamptz IS NULL THEN now() ELSE NULL END
+       WHERE id = $1`,
+      [id, error.slice(0, 2000), retryAt],
+    );
+  }
+  async sweep(now: Date, before: Date) {
+    await this.db.query('DELETE FROM sessions WHERE expires_at <= $1', [now]);
+    await this.db.query('DELETE FROM email_tokens WHERE expires_at <= $1', [now]);
+    await this.db.query('DELETE FROM oauth_states WHERE expires_at <= $1', [now]);
+    await this.db.query('DELETE FROM rate_limits WHERE reset_at <= $1', [now]);
+    await this.db.query('DELETE FROM jobs WHERE failed_at IS NOT NULL AND failed_at < $1', [before]);
+  }
+
   // ---- Transactions ----
 
   async withAthleteLock<T>(athleteId: string, fn: (repo: Repo) => Promise<T>): Promise<T> {
@@ -259,6 +361,17 @@ export class PgRepo implements Repo {
     } finally {
       client.release();
     }
+  }
+
+  async notify(channel: string, payload: string) {
+    await this.pool.query('SELECT pg_notify($1, $2)', [channel, payload]);
+  }
+
+  /** A dedicated connection for LISTEN, outside the pool. */
+  async listenClient(): Promise<pg.Client> {
+    const client = new pg.Client(this.pool.options);
+    await client.connect();
+    return client;
   }
 
   async close() {

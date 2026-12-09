@@ -188,3 +188,94 @@ test('device pairing stores only a hash and rotates', async () => {
   assert.equal(await t.coach.athleteByDeviceToken(first), undefined);
   assert.equal((await t.coach.athleteByDeviceToken(second))!.id, t.athlete.id);
 });
+
+// ---- Removing workouts and Strava retention ----------------------------------------------
+
+const stravaRun = (athleteId: string, id: string, start: string, minutes: number) => ({
+  provider: 'strava' as const, athleteId, externalId: id, sport: 'run' as const, startTime: start, durationSec: minutes * 60,
+});
+
+test("a device's own copy takes over from Strava's, keeping the check-in", async () => {
+  const t = await setup();
+  await t.coach.createPlan(t.athlete.id, halfGoal);
+  const [s] = await t.coach.ingest([stravaRun(t.athlete.id, 's-1', '2026-12-09T06:30:00Z', 40)]);
+  const [g] = await t.coach.ingest(push({ id: 'g-after', start: '2026-12-09T06:30:20Z', minutes: 40 }));
+  assert.equal(g.duplicate, true, 'no second check-in');
+  const checkIn = (await t.repo.checkins(t.athlete.id))[0];
+  assert.equal(checkIn.id, s.checkIn!.id);
+  assert.equal(checkIn.workoutId, g.workout.id, 'check-in now points at the Garmin copy');
+  assert.equal((await t.session('2026-12-09')).workoutId, g.workout.id);
+  assert.equal((await t.repo.workout(s.workout.id))!.duplicateOf, g.workout.id);
+});
+
+test('Strava data older than 7 days is deleted; the plan keeps the session as done', async () => {
+  const t = await setup();
+  await t.coach.createPlan(t.athlete.id, halfGoal);
+  const [s] = await t.coach.ingest([stravaRun(t.athlete.id, 's-old', '2026-12-09T06:30:00Z', 40)]);
+  await t.coach.submitCheckIn(s.checkIn!.id, goodAnswers);
+
+  t.setNow(new Date('2026-12-16T17:59:00Z'));
+  assert.equal(await t.coach.expireStravaData(), 0, 'not yet 7 days');
+  t.setNow(new Date('2026-12-16T18:01:00Z'));
+  assert.equal(await t.coach.expireStravaData(), 1);
+
+  assert.equal(await t.repo.workout(s.workout.id), undefined);
+  assert.equal((await t.repo.checkins(t.athlete.id)).length, 0, 'answers derived from Strava data go too');
+  const session = await t.session('2026-12-09');
+  assert.equal(session.status, 'completed');
+  assert.equal(session.workoutId, undefined);
+});
+
+test("when Strava's copy expires, another provider's copy keeps the history", async () => {
+  const t = await setup();
+  const [g] = await t.coach.ingest(push({ id: 'g-keep', start: '2026-12-09T06:30:00Z', minutes: 40 }));
+  await t.coach.ingest([stravaRun(t.athlete.id, 's-dup', '2026-12-09T06:30:30Z', 40)]);
+  t.setNow(new Date('2026-12-20T00:00:00Z'));
+  await t.coach.expireStravaData();
+  assert.ok(await t.repo.workout(g.workout.id));
+  assert.equal((await t.repo.checkins(t.athlete.id)).length, 1);
+  assert.equal((await t.repo.workoutsFrom('strava')).length, 0);
+});
+
+test('a workout deleted at the source reopens a future session and marks a past one missed', async () => {
+  const t = await setup();
+  await t.coach.createPlan(t.athlete.id, halfGoal);
+  const [today] = await t.coach.ingest([stravaRun(t.athlete.id, 's-today', '2026-12-09T06:30:00Z', 40)]);
+  await t.coach.removeWorkout(today.workout.id, 'deleted');
+  assert.equal((await t.session('2026-12-09')).status, 'planned');
+
+  const [again] = await t.coach.ingest([stravaRun(t.athlete.id, 's-today-2', '2026-12-09T07:30:00Z', 40)]);
+  t.setNow(new Date('2026-12-11T12:00:00Z'));
+  await t.coach.removeWorkout(again.workout.id, 'deleted');
+  assert.equal((await t.session('2026-12-09')).status, 'missed');
+});
+
+test('a history source adds activities that are not stored, without double counting', async () => {
+  const t = await setup();
+  const [g] = await t.coach.ingest(push({ id: 'g-now', start: '2026-12-09T06:30:00Z', minutes: 40 }));
+  let asked: Date | undefined;
+  t.coach.historySource = async (_id, since) => {
+    asked = since;
+    return [
+      // The same run as the stored Garmin one (must not count twice)...
+      { id: 'strava:1', athleteId: t.athlete.id, provider: 'strava', externalId: '1', sport: 'run', startTime: '2026-12-09T06:30:10Z', durationSec: 2400, receivedAt: '' },
+      // ...and one from two weeks ago.
+      { id: 'strava:2', athleteId: t.athlete.id, provider: 'strava', externalId: '2', sport: 'run', startTime: '2026-11-25T06:30:00Z', durationSec: 3600, receivedAt: '' },
+    ];
+  };
+  const done = await t.coach.submitCheckIn(g.checkIn!.id, { ...goodAnswers, rpe: 4 });
+  assert.equal(asked!.toISOString(), '2026-11-10T18:00:00.000Z');
+  // 40 min × RPE 4 = 160 now; 60 min × RPE 4 (estimated, no HR) = 240 earlier → chronic (160 + 240) / 4.
+  assert.equal(done.result!.load.acute7d, 160);
+  assert.equal(done.result!.load.chronic28d, 100);
+});
+
+test('a failing history source costs accuracy, not the check-in', async () => {
+  const t = await setup();
+  const [g] = await t.coach.ingest(push({ id: 'g-fail', start: '2026-12-09T06:30:00Z', minutes: 40 }));
+  t.coach.historySource = async () => {
+    throw new Error('Strava is down');
+  };
+  const done = await t.coach.submitCheckIn(g.checkIn!.id, goodAnswers);
+  assert.equal(done.status, 'completed');
+});

@@ -61,6 +61,7 @@ export function parseGarminPush(body: unknown): IncomingWorkout[] {
       avgHr: raw.averageHeartRateInBeatsPerMinute,
       maxHr: raw.maxHeartRateInBeatsPerMinute,
       calories: raw.activeKilocalories,
+      deviceName: typeof raw.deviceName === 'string' && raw.deviceName ? raw.deviceName.slice(0, 80) : undefined,
       elevationGainM: raw.totalElevationGainInMeters,
     });
   }

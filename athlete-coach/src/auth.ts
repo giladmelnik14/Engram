@@ -5,13 +5,17 @@ import { randomBytes, randomUUID, scrypt as scryptCb, timingSafeEqual, type Scry
 import type { IncomingMessage } from 'node:http';
 import { DuplicateError, type Repo } from './repo/repo.ts';
 import { hashToken } from './services/coach.ts';
-import type { User } from './types.ts';
+import type { Mailer } from './mail.ts';
+import type { EmailToken, User } from './types.ts';
 
 const scrypt = (password: string, salt: Buffer, keylen: number, opts: ScryptOptions) =>
   new Promise<Buffer>((resolve, reject) => scryptCb(password, salt, keylen, opts, (err, key) => (err ? reject(err) : resolve(key))));
 
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const SESSION_DAYS = 30;
+const VERIFY_TTL_MS = 48 * 3_600_000;
+const RESET_TTL_MS = 60 * 60_000;
+const MIN = 60_000;
 export const SESSION_COOKIE = 'sid';
 
 export class AuthError extends Error {}
@@ -46,17 +50,36 @@ export function checkPassword(password: unknown): string {
 // A precomputed hash so unknown emails take as long as wrong passwords.
 let dummyHash: Promise<string> | undefined;
 
+export interface AuthOptions {
+  mailer: Mailer;
+  /** Base URL for links in emails. */
+  publicUrl: string;
+  now?: () => Date;
+}
+
 export class Auth {
   readonly repo: Repo;
   readonly now: () => Date;
-  private readonly limiter = new RateLimiter(10, 15 * 60_000);
+  private readonly mailer: Mailer;
+  private readonly publicUrl: string;
 
-  constructor(repo: Repo, now: () => Date = () => new Date()) {
+  constructor(repo: Repo, opts: AuthOptions) {
     this.repo = repo;
-    this.now = now;
+    this.mailer = opts.mailer;
+    this.publicUrl = opts.publicUrl;
+    this.now = opts.now ?? (() => new Date());
   }
 
-  async signup(emailRaw: unknown, passwordRaw: unknown): Promise<User> {
+  /**
+   * Shared across server instances (the counter lives in the repo). Throws
+   * once `key` has been hit more than `max` times in the window.
+   */
+  async limit(key: string, max: number, windowMs: number, message = 'Too many attempts. Try again in a few minutes.'): Promise<void> {
+    if ((await this.repo.hitRateLimit(key, windowMs, this.now())) > max) throw new AuthError(message);
+  }
+
+  async signup(emailRaw: unknown, passwordRaw: unknown, clientKey = ''): Promise<User> {
+    await this.limit(`signup|${clientKey}`, 20, 60 * MIN);
     const email = normalizeEmail(emailRaw);
     const password = checkPassword(passwordRaw);
     const user: User = { id: randomUUID(), email, passwordHash: await hashPassword(password), createdAt: this.now().toISOString() };
@@ -66,19 +89,95 @@ export class Auth {
       if (e instanceof DuplicateError) throw new AuthError('An account with that email already exists');
       throw e;
     }
+    await this.sendVerification(user).catch((e) => console.error('[auth] verification mail failed', e));
     return user;
   }
 
   /** `key` identifies the caller (IP) for rate limiting. */
   async login(emailRaw: unknown, passwordRaw: unknown, key: string): Promise<User> {
     const email = typeof emailRaw === 'string' ? emailRaw.trim().toLowerCase() : '';
-    if (!this.limiter.allow(`${key}|${email}`, this.now().getTime())) throw new AuthError('Too many attempts. Try again in a few minutes.');
+    await this.limit(`login|${key}|${email}`, 10, 15 * MIN);
     const user = email ? await this.repo.userByEmail(email) : undefined;
     const password = typeof passwordRaw === 'string' ? passwordRaw : '';
     dummyHash ??= hashPassword('not-a-real-password');
     const ok = await verifyPassword(password, user?.passwordHash ?? (await dummyHash));
     if (!user || !ok) throw new AuthError('Email or password is incorrect');
-    this.limiter.reset(`${key}|${email}`);
+    await this.repo.resetRateLimit(`login|${key}|${email}`);
+    return user;
+  }
+
+  // ---- Email verification and password reset ----
+
+  private async issueToken(userId: string, kind: EmailToken['kind'], ttlMs: number): Promise<string> {
+    const token = randomBytes(32).toString('base64url');
+    await this.repo.putEmailToken({ hash: hashToken(token), userId, kind, expiresAt: new Date(this.now().getTime() + ttlMs).toISOString() });
+    return token;
+  }
+
+  async sendVerification(user: User): Promise<void> {
+    if (user.emailVerifiedAt) return;
+    await this.limit(`verify-mail|${user.id}`, 5, 60 * MIN, 'Too many emails sent. Try again later.');
+    const token = await this.issueToken(user.id, 'verify', VERIFY_TTL_MS);
+    await this.mailer.send({
+      to: user.email,
+      subject: 'Confirm your email for Stride Coach',
+      text:
+        `Confirm this email address for your Stride Coach account:\n\n${this.publicUrl}/?verify=${token}\n\n` +
+        `The link works for 48 hours. If you did not sign up, ignore this email.`,
+    });
+  }
+
+  async verifyEmail(token: unknown): Promise<User> {
+    const t = typeof token === 'string' ? await this.repo.takeEmailToken(hashToken(token), 'verify', this.now()) : undefined;
+    const user = t && (await this.repo.user(t.userId));
+    if (!user) throw new AuthError('This link has expired or was already used.');
+    if (!user.emailVerifiedAt) {
+      user.emailVerifiedAt = this.now().toISOString();
+      await this.repo.updateUser(user);
+    }
+    return user;
+  }
+
+  /** Always succeeds from the caller's view, so it does not reveal which emails have accounts. */
+  async requestPasswordReset(emailRaw: unknown, clientKey: string): Promise<void> {
+    await this.limit(`reset-ip|${clientKey}`, 20, 60 * MIN);
+    let email: string;
+    try {
+      email = normalizeEmail(emailRaw);
+    } catch {
+      return;
+    }
+    const user = await this.repo.userByEmail(email);
+    if (!user) return;
+    if ((await this.repo.hitRateLimit(`reset-mail|${user.id}`, 60 * MIN, this.now())) > 3) return;
+    const token = await this.issueToken(user.id, 'reset', RESET_TTL_MS);
+    await this.mailer.send({
+      to: user.email,
+      subject: 'Reset your Stride Coach password',
+      text:
+        `Someone asked to reset the password for your Stride Coach account. To choose a new password, open:\n\n` +
+        `${this.publicUrl}/?reset=${token}\n\nThe link works for one hour. If it wasn't you, ignore this email: your password stays the same.`,
+    });
+  }
+
+  /** Sets a new password and signs out every session. Returns the user, for a fresh session. */
+  async resetPassword(token: unknown, passwordRaw: unknown): Promise<User> {
+    const password = checkPassword(passwordRaw);
+    const t = typeof token === 'string' ? await this.repo.takeEmailToken(hashToken(token), 'reset', this.now()) : undefined;
+    const user = t && (await this.repo.user(t.userId));
+    if (!user) throw new AuthError('This link has expired or was already used. Ask for a new one.');
+    user.passwordHash = await hashPassword(password);
+    user.emailVerifiedAt ??= this.now().toISOString(); // they read mail sent to it
+    await this.repo.updateUser(user);
+    await this.repo.deleteSessionsForUser(user.id);
+    return user;
+  }
+
+  /** Re-check the password before a destructive action. */
+  async confirmPassword(userId: string, password: unknown, clientKey: string): Promise<User> {
+    await this.limit(`confirm|${userId}|${clientKey}`, 10, 15 * MIN);
+    const user = await this.repo.user(userId);
+    if (!user || typeof password !== 'string' || !(await verifyPassword(password, user.passwordHash))) throw new AuthError('Password is incorrect');
     return user;
   }
 
@@ -109,28 +208,4 @@ export function readCookie(req: IncomingMessage, name: string): string {
 
 export function sessionCookie(token: string, maxAgeSec: number, secure: boolean): string {
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure ? '; Secure' : ''}`;
-}
-
-/** Fixed-window limiter, in memory. Enough for one process; use Redis when scaling out. */
-export class RateLimiter {
-  private readonly hits = new Map<string, { count: number; resetAt: number }>();
-  private readonly max: number;
-  private readonly windowMs: number;
-  constructor(max: number, windowMs: number) {
-    this.max = max;
-    this.windowMs = windowMs;
-  }
-  allow(key: string, now: number): boolean {
-    const h = this.hits.get(key);
-    if (!h || h.resetAt <= now) {
-      this.hits.set(key, { count: 1, resetAt: now + this.windowMs });
-      if (this.hits.size > 10_000) for (const [k, v] of this.hits) if (v.resetAt <= now) this.hits.delete(k);
-      return true;
-    }
-    h.count += 1;
-    return h.count <= this.max;
-  }
-  reset(key: string): void {
-    this.hits.delete(key);
-  }
 }

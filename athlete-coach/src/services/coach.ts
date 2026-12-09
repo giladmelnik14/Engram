@@ -27,10 +27,21 @@ export interface IngestResult {
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
+/**
+ * Workouts used for load history that are fetched on demand and never stored
+ * (Strava data may only be cached for 7 days).
+ */
+export type HistorySource = (athleteId: string, since: Date) => Promise<Workout[]>;
+
+/** Strava data may be cached for at most 7 days (Strava API Agreement §6.2). */
+export const STRAVA_RETENTION_MS = 7 * DAY_MS;
+
 export class Coach {
   readonly repo: Repo;
   readonly bus: EventBus;
   readonly now: () => Date;
+  /** Set by Integrations so load history can include Strava activities older than the cache. */
+  historySource?: HistorySource;
 
   constructor(repo: Repo, bus: EventBus, now: () => Date = () => new Date()) {
     this.repo = repo;
@@ -124,6 +135,12 @@ export class Coach {
 
     // The same session often arrives twice: from the watch maker and from Strava.
     const twin = await this.findTwin(repo, workout);
+    if (twin && twin.provider === 'strava' && workout.provider !== 'strava') {
+      // Prefer the device's own copy: Strava's copy expires after 7 days.
+      if (!(await repo.insertWorkout(workout))) return undefined;
+      await this.transferPrimary(repo, twin, workout);
+      return { workout, duplicate: true };
+    }
     if (twin) {
       workout.duplicateOf = twin.id;
       await repo.insertWorkout(workout); // remembered so retries stay idempotent
@@ -161,13 +178,100 @@ export class Coach {
   private async findTwin(repo: Repo, w: Workout): Promise<Workout | undefined> {
     const start = Date.parse(w.startTime);
     const nearby = await repo.workouts(w.athleteId, { since: new Date(start - 6 * 3_600_000).toISOString(), limit: 50 });
-    return nearby.find(
-      (o) =>
-        !o.duplicateOf &&
-        o.provider !== w.provider &&
-        Math.abs(Date.parse(o.startTime) - start) <= 3 * 60_000 &&
-        Math.abs(o.durationSec - w.durationSec) <= Math.max(180, w.durationSec * 0.1),
-    );
+    return nearby.find((o) => !o.duplicateOf && o.provider !== w.provider && sameWorkout(o, w));
+  }
+
+  /**
+   * Make `to` the primary copy of a workout instead of `from`: it takes over
+   * the planned session, the check-in and any other duplicates.
+   */
+  private async transferPrimary(repo: Repo, from: Workout, to: Workout): Promise<void> {
+    to.duplicateOf = undefined;
+    to.plannedSessionId = from.plannedSessionId;
+    await repo.saveWorkout(to);
+    const plan = await repo.plan(from.athleteId);
+    const session = plan && from.plannedSessionId ? allSessions(plan).find((s) => s.id === from.plannedSessionId) : undefined;
+    if (plan && session && session.workoutId === from.id) {
+      session.workoutId = to.id;
+      await repo.savePlan(plan);
+    }
+    const checkIn = await repo.checkInForWorkout(from.id);
+    if (checkIn) await repo.saveCheckIn({ ...checkIn, workoutId: to.id });
+    const around = await repo.workouts(from.athleteId, { since: new Date(Date.parse(from.startTime) - 6 * 3_600_000).toISOString(), limit: 100 });
+    for (const w of around) {
+      if (w.duplicateOf === from.id && w.id !== to.id) await repo.saveWorkout({ ...w, duplicateOf: to.id });
+    }
+    await repo.saveWorkout({ ...from, duplicateOf: to.id, plannedSessionId: undefined });
+  }
+
+  /**
+   * Remove a stored workout.
+   *  - 'deleted': the athlete deleted it at the source, so it never happened:
+   *    its planned session opens up again (or counts as missed if past).
+   *  - 'expired': we may no longer keep it (Strava retention, disconnect,
+   *    revoked access). The session still happened, so it stays completed.
+   * Another provider's copy of the same workout, if there is one, takes over.
+   */
+  async removeWorkout(workoutId: string, mode: 'deleted' | 'expired'): Promise<void> {
+    const first = await this.repo.workout(workoutId);
+    if (!first) return;
+    const events: AppEvent[] = [];
+    await this.repo.withAthleteLock(first.athleteId, async (repo) => {
+      const w = await repo.workout(workoutId);
+      if (!w) return;
+      if (!w.duplicateOf) {
+        const around = await repo.workouts(w.athleteId, { since: new Date(Date.parse(w.startTime) - 6 * 3_600_000).toISOString(), limit: 100 });
+        const heir = around.find((o) => o.duplicateOf === w.id);
+        if (heir) {
+          await this.transferPrimary(repo, w, heir);
+        } else {
+          const plan = await repo.plan(w.athleteId);
+          const session = plan && w.plannedSessionId ? allSessions(plan).find((s) => s.id === w.plannedSessionId) : undefined;
+          if (plan && session && session.workoutId === w.id) {
+            session.workoutId = undefined;
+            if (mode === 'deleted') {
+              const athlete = await repo.athlete(w.athleteId);
+              session.status = session.date >= localDay(this.now(), athlete?.timezone ?? 'UTC') ? 'planned' : 'missed';
+            }
+            await repo.savePlan(plan);
+            events.push({ type: 'plan.updated', athleteId: w.athleteId, version: plan.version });
+          }
+        }
+      }
+      await repo.deleteWorkout(w.id); // its check-in, if still attached, goes with it
+      events.unshift({ type: 'workout.removed', athleteId: w.athleteId, workoutId: w.id });
+    });
+    for (const e of events) this.bus.publish(e);
+  }
+
+  /** Delete Strava data older than the 7-day cache window. Returns how many workouts went. */
+  async expireStravaData(): Promise<number> {
+    const before = new Date(this.now().getTime() - STRAVA_RETENTION_MS).toISOString();
+    let n = 0;
+    for (;;) {
+      const batch = await this.repo.workoutsFrom('strava', { receivedBefore: before, limit: 200 });
+      if (!batch.length) return n;
+      for (const w of batch) await this.removeWorkout(w.id, 'expired');
+      n += batch.length;
+    }
+  }
+
+  /** Delete everything we hold from Strava for one athlete (disconnect, revoked access). */
+  async deleteStravaData(athleteId: string): Promise<number> {
+    const all = await this.repo.workoutsFrom('strava', { athleteId });
+    for (const w of all) await this.removeWorkout(w.id, 'expired');
+    return all.length;
+  }
+
+  /** Load history from outside the store, if a source is set. Failures only cost accuracy. */
+  private async extraHistory(athleteId: string): Promise<Workout[]> {
+    if (!this.historySource) return [];
+    try {
+      return await this.historySource(athleteId, new Date(this.now().getTime() - 29 * DAY_MS));
+    } catch (e) {
+      console.warn('[coach] history source failed', e);
+      return [];
+    }
   }
 
   // ---- Check-ins -----------------------------------------------------------
@@ -191,6 +295,8 @@ export class Coach {
 
   async submitCheckIn(id: string, raw: Record<string, unknown>): Promise<CheckIn> {
     const first = await this.checkIn(id);
+    // Fetched before taking the lock: it may call out to Strava.
+    const extra = await this.extraHistory(first.athleteId);
     const events: AppEvent[] = [];
     const done = await this.repo.withAthleteLock(first.athleteId, async (repo) => {
       const checkIn = (await repo.checkIn(id))!;
@@ -214,7 +320,8 @@ export class Coach {
       }
 
       const asOf = new Date(Math.max(this.now().getTime(), Date.parse(workout.startTime) + workout.durationSec * 1000));
-      const recent = (await repo.workouts(athlete.id, { since: new Date(asOf.getTime() - 29 * DAY_MS).toISOString() })).filter((w) => !w.duplicateOf);
+      const stored = (await repo.workouts(athlete.id, { since: new Date(asOf.getTime() - 29 * DAY_MS).toISOString() })).filter((w) => !w.duplicateOf);
+      const recent = [...stored, ...extra.filter((x) => !stored.some((w) => sameWorkout(w, x)))];
       const load = snapshot({ athlete, workouts: recent, checkins: history, current: { workout, rpe: answers.rpe as number }, answers, now: asOf });
       const flags = computeFlags({ planned, answers, load, history, historyTargets });
 
@@ -240,6 +347,15 @@ export class Coach {
     for (const e of events) this.bus.publish(e);
     return done;
   }
+}
+
+/** Same session recorded twice (by two providers, or a stored and a fetched copy). */
+export function sameWorkout(a: Workout, b: Workout): boolean {
+  if (a.provider === b.provider) return a.externalId === b.externalId;
+  return (
+    Math.abs(Date.parse(a.startTime) - Date.parse(b.startTime)) <= 3 * 60_000 &&
+    Math.abs(a.durationSec - b.durationSec) <= Math.max(180, Math.max(a.durationSec, b.durationSec) * 0.1)
+  );
 }
 
 /** The planned session a workout fulfils: same local day, compatible sport, closest duration. */

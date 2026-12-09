@@ -23,6 +23,8 @@ export interface Workout {
   maxHr?: number;
   elevationGainM?: number;
   calories?: number;
+  /** Recording device as the provider reports it, e.g. "Garmin Forerunner 965" (needed for attribution). */
+  deviceName?: string;
   /** The planned session this workout was matched to, if any. */
   plannedSessionId?: string;
   /** Set when another provider already delivered this same workout. */
@@ -106,6 +108,25 @@ export interface User {
   email: string;
   passwordHash: string;
   createdAt: string;
+  /** Set once the athlete follows the link we emailed them. */
+  emailVerifiedAt?: string;
+}
+
+/** Single-use token sent by email. Only its SHA-256 is stored. */
+export interface EmailToken {
+  hash: string;
+  userId: string;
+  kind: 'verify' | 'reset';
+  expiresAt: string;
+}
+
+/** Background work, stored so any server instance can pick it up. */
+export interface Job {
+  id: string;
+  kind: string;
+  payload: unknown;
+  runAt: string;
+  attempts: number;
 }
 
 /** An OAuth connection between an athlete and a provider account. */

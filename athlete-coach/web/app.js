@@ -75,9 +75,19 @@ function toast(msg, ms = 4000) {
 
 // ---- Rendering ---------------------------------------------------------------------
 
+function verifyBanner() {
+  if (state.me?.emailVerified) return '';
+  return `
+    <article class="card banner">
+      <p><strong>Confirm your email.</strong> We sent a link to ${esc(state.me?.email)}. We use it for password resets and account notices.</p>
+      <button class="btn small" data-action="resend-verify">Send it again</button>
+    </article>`;
+}
+
 function render() {
   if (!state.plan) return renderSetup();
   app.innerHTML = `
+    ${verifyBanner()}
     ${state.pending.map(pendingCard).join('')}
     ${todayCard()}
     <nav class="tabs" role="tablist">
@@ -97,14 +107,28 @@ function pendingCard(c) {
   const min = Math.round(w.durationSec / 60);
   const km = w.distanceM ? ` · ${(w.distanceM / 1000).toFixed(1)} km` : '';
   const hr = w.avgHr ? ` · ${w.avgHr} bpm avg` : '';
-  const src = { garmin: 'Garmin', apple: 'Apple Watch', simulator: 'Simulator' }[w.provider];
   return `
     <article class="card pending">
-      <div class="eyebrow">Workout finished · ${esc(src)}</div>
+      <div class="eyebrow">Workout finished · ${source(w)}</div>
       <h2>${esc(TYPE_LABEL[sessionFor(w)?.type] ?? 'Workout')} · ${min} min${km}${hr}</h2>
       <p>How did it go? A few quick questions and I'll tune the rest of your week.</p>
       <button class="btn primary" data-checkin="${c.id}">Start check-in</button>
     </article>`;
+}
+
+/**
+ * Where a workout came from, with the attribution Garmin and Strava require:
+ * Garmin-recorded data names Garmin and the device; Strava data links back
+ * with "View on Strava".
+ */
+function source(w) {
+  const device = w.deviceName ? esc(/garmin/i.test(w.deviceName) ? w.deviceName : w.provider === 'garmin' ? `Garmin ${w.deviceName}` : w.deviceName) : '';
+  if (w.provider === 'strava') {
+    const via = device ? `${device} via Strava` : 'Strava';
+    return `${via} · <a class="strava-link" href="https://www.strava.com/activities/${encodeURIComponent(w.externalId)}" target="_blank" rel="noopener">View on Strava</a>`;
+  }
+  if (w.provider === 'garmin') return device || 'Garmin';
+  return esc({ apple: 'Apple Watch', simulator: 'Simulator' }[w.provider] ?? w.provider);
 }
 
 const sessionFor = (w) => sessions().find((s) => s.id === w.plannedSessionId);
@@ -185,6 +209,11 @@ function settingsView() {
         <div class="row between"><h3>${name}</h3>${linked ? '<span class="badge completed">Connected</span>' : ''}</div>
         <p class="muted">${blurb}</p>
         ${
+          id === 'garmin' && linked && me.garminMissingActivityPermission
+            ? `<p class="error small">Activity sharing is switched off for Stride Coach in Garmin Connect, so no workouts will arrive. Turn on "Activities" for Stride Coach in Garmin Connect, or disconnect and connect again.</p>`
+            : ''
+        }
+        ${
           linked
             ? `<button class="btn" data-disconnect="${id}">Disconnect</button>`
             : available
@@ -196,7 +225,7 @@ function settingsView() {
   const pushState = pushStatus();
   return `
     ${provider('garmin', 'Garmin', 'Finished activities arrive automatically when your watch syncs with Garmin Connect.')}
-    ${provider('strava', 'Strava', 'Works with any device that syncs to Strava: COROS, Polar, Wahoo, Suunto and more.')}
+    ${provider('strava', 'Strava', 'Works with any device that syncs to Strava: COROS, Polar, Wahoo, Suunto and more. Strava only lets apps keep its data for 7 days, so Strava workouts disappear from your history here after a week; your plan is not affected.')}
     <div class="card flat">
       <div class="row between"><h3>Apple Watch</h3>${me.devicePaired ? '<span class="badge completed">Paired</span>' : ''}</div>
       <p class="muted">Install the Stride Coach iPhone app and sign in. It pairs itself and sends finished workouts from Apple Health here.</p>
@@ -226,7 +255,25 @@ function settingsView() {
         <button class="btn">Save</button>
       </form>
     </div>
-    <div class="row between small muted"><span>Signed in as ${esc(me.email)}</span><button class="btn ghost small" data-action="logout">Sign out</button></div>`;
+    <div class="card flat">
+      <h3>Your data</h3>
+      <p class="muted">Download everything we hold about you, or delete your account. Deleting disconnects Garmin and Strava and removes all your data for good.</p>
+      <div class="row">
+        <a class="btn link" href="/api/me/export" download>Download my data</a>
+        <button class="btn danger" data-action="delete-account">Delete account…</button>
+      </div>
+      <form class="stack" data-form="delete" hidden>
+        <label>Type your password to confirm <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button class="btn danger">Delete my account and data</button>
+      </form>
+    </div>
+    <div class="row between small muted"><span>Signed in as ${esc(me.email)}</span><button class="btn ghost small" data-action="logout">Sign out</button></div>
+    ${footer()}`;
+}
+
+function footer() {
+  const support = state.me?.supportEmail;
+  return `<p class="center small muted footer"><a href="/privacy">Privacy policy</a>${support ? ` · Help: <a href="mailto:${esc(support)}">${esc(support)}</a>` : ''}</p>`;
 }
 
 const timeZones = () => (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []);
@@ -278,6 +325,56 @@ function rec(r) {
 
 // ---- Setup ---------------------------------------------------------------------------
 
+function renderForgot(message = '', error = '') {
+  app.innerHTML = `
+    <article class="card auth">
+      <h2>Reset your password</h2>
+      <p class="muted">Enter the email you signed up with and we'll send you a link to choose a new password.</p>
+      <form class="stack" data-auth="forgot">
+        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+        <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
+        <p class="ok" ${message ? '' : 'hidden'}>${esc(message)}</p>
+        <button class="btn primary">Send reset link</button>
+      </form>
+      <p class="center small"><button class="btn ghost small" data-auth-switch="login">Back to sign in</button></p>
+    </article>`;
+  const form = app.querySelector('form');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/auth/forgot-password', Object.fromEntries(new FormData(form)));
+      renderForgot('If an account uses that email, a reset link is on its way. It works for one hour.');
+    } catch (err) {
+      renderForgot('', err.message);
+    }
+  };
+  app.querySelector('[data-auth-switch]').onclick = () => renderAuth('login');
+}
+
+function renderReset(token, error = '') {
+  app.innerHTML = `
+    <article class="card auth">
+      <h2>Choose a new password</h2>
+      <form class="stack" data-auth="reset">
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
+        <p class="small muted">At least 10 characters. You'll be signed out everywhere else.</p>
+        <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
+        <button class="btn primary">Save password</button>
+      </form>
+    </article>`;
+  const form = app.querySelector('form');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/api/auth/reset-password', { token, password: new FormData(form).get('password') });
+      await start();
+      toast('Password changed. You are signed in.');
+    } catch (err) {
+      renderReset(token, err.message);
+    }
+  };
+}
+
 function renderAuth(mode = 'signup', error = '') {
   const signup = mode === 'signup';
   app.innerHTML = `
@@ -293,8 +390,12 @@ function renderAuth(mode = 'signup', error = '') {
         <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
         <button class="btn primary">${signup ? 'Create account' : 'Sign in'}</button>
       </form>
+      ${signup ? '' : '<p class="center small"><button class="btn ghost small" data-action="forgot">Forgot your password?</button></p>'}
       <p class="center small">${signup ? 'Already have an account?' : 'New here?'} <button class="btn ghost small" data-auth-switch="${signup ? 'login' : 'signup'}">${signup ? 'Sign in' : 'Create an account'}</button></p>
-    </article>`;
+    </article>
+    ${footer()}`;
+  const forgot = app.querySelector('[data-action="forgot"]');
+  if (forgot) forgot.onclick = renderForgot;
   const form = app.querySelector('form[data-auth]');
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -473,6 +574,20 @@ function bind() {
     state.me.devicePaired = false;
     render();
   });
+  on('[data-action="resend-verify"]', async (e) => {
+    e.target.disabled = true;
+    try {
+      await api('POST', '/api/me/verification-email');
+      toast('Sent. Check your inbox.');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  on('[data-action="delete-account"]', () => {
+    const f = app.querySelector('form[data-form="delete"]');
+    f.hidden = false;
+    f.querySelector('input').focus();
+  });
   on('[data-action="push"]', () => togglePush().then(render, (e) => toast(e.message)));
   on('[data-action="logout"]', async () => {
     await api('POST', '/api/auth/logout');
@@ -481,7 +596,8 @@ function bind() {
   app.querySelectorAll('[data-disconnect]').forEach(
     (b) =>
       (b.onclick = async () => {
-        if (!confirm('Disconnect this account? New workouts from it will stop arriving.')) return;
+        const strava = b.dataset.disconnect === 'strava';
+        if (!confirm(`Disconnect this account? New workouts from it will stop arriving.${strava ? ' Workouts we got from Strava will be deleted.' : ''}`)) return;
         await api('DELETE', `/api/me/connect/${b.dataset.disconnect}`);
         delete state.athlete.links[b.dataset.disconnect];
         render();
@@ -493,6 +609,12 @@ function bind() {
       e.preventDefault();
       const data = Object.fromEntries(new FormData(f));
       try {
+        if (f.dataset.form === 'delete') {
+          if (!confirm('Delete your account and all your data? This cannot be undone.')) return;
+          await api('DELETE', '/api/me', { password: data.password });
+          app.innerHTML = `<article class="card auth"><h2>Account deleted</h2><p>Your account and all your data are gone, and Garmin and Strava have been disconnected. We've emailed you a confirmation.</p></article>`;
+          return;
+        }
         if (f.dataset.form === 'plan') {
           await api('POST', '/api/me/plan', {
             ...data,
@@ -542,6 +664,7 @@ function listen() {
     refresh();
   });
   es.addEventListener('plan.updated', () => refresh());
+  es.addEventListener('workout.removed', () => refresh());
 }
 
 // ---- Web Push --------------------------------------------------------------------------------
@@ -582,6 +705,22 @@ async function togglePush() {
 // ---- Boot ----------------------------------------------------------------------------------
 
 async function start() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('reset')) {
+    const token = params.get('reset');
+    history.replaceState(null, '', '/'); // keep the token out of history
+    return renderReset(token);
+  }
+  if (params.get('verify')) {
+    const token = params.get('verify');
+    history.replaceState(null, '', '/');
+    try {
+      await api('POST', '/api/auth/verify-email', { token });
+      toast('Email confirmed. Thanks!');
+    } catch (err) {
+      toast(err.message, 7000);
+    }
+  }
   try {
     state.me = await api('GET', '/api/me');
   } catch (e) {
@@ -592,9 +731,11 @@ async function start() {
   state.simulator = state.me.simulator;
   state.pushOn = !!(await currentSubscription().catch(() => null));
   await refresh();
-  listen();
+  if (!start.listening) {
+    start.listening = true;
+    listen();
+  }
 
-  const params = new URLSearchParams(location.search);
   if (params.get('connected')) {
     toast(`${params.get('connected') === 'garmin' ? 'Garmin' : 'Strava'} connected. New workouts will appear here automatically.`);
     state.view = 'settings';

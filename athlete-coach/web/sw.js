@@ -1,5 +1,5 @@
 // Service worker: installable app shell, offline fallback, and Web Push.
-const CACHE = 'stride-shell-v2';
+const CACHE = 'stride-shell-v3';
 const SHELL = ['/', '/app.js', '/styles.css', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

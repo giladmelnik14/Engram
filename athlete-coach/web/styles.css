@@ -182,3 +182,15 @@ output { font-weight: 700; }
 a.btn.link { display: block; text-align: center; text-decoration: none; }
 .auth { margin-top: 1.5rem; }
 .auth h2 { font-size: 1.6rem; }
+
+/* Account and data */
+.banner { border-left: 4px solid var(--accent, #2563eb); }
+.banner p { margin: 0 0 .5rem; }
+.btn.danger { background: #b42318; color: #fff; border-color: #b42318; }
+.ok { color: #067647; }
+.footer { margin-top: 1.5rem; }
+.footer a { color: inherit; }
+/* Strava brand guidelines: "View on Strava" in bold Strava orange. */
+.strava-link { color: #fc5200; font-weight: 700; text-decoration: underline; }
+.doc { max-width: 720px; margin: 0 auto; padding: 1.5rem 1rem 3rem; line-height: 1.6; }
+.doc h2 { margin-top: 2rem; }

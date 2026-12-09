@@ -18,6 +18,8 @@ export interface StravaActivity {
   total_elevation_gain?: number;
   calories?: number;
   manual?: boolean;
+  /** Detailed activities only. */
+  device_name?: string;
 }
 
 export function stravaSport(sportType: string): Sport {
@@ -45,5 +47,6 @@ export function parseStravaActivity(a: StravaActivity, athleteId: string): Incom
     maxHr: a.max_heartrate ? Math.round(a.max_heartrate) : undefined,
     elevationGainM: a.total_elevation_gain,
     calories: a.calories,
+    deviceName: typeof a.device_name === 'string' && a.device_name ? a.device_name.slice(0, 80) : undefined,
   };
 }

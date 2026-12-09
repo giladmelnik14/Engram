@@ -140,6 +140,123 @@ for (const [name, make] of backends) {
       assert.equal((await r.plan(a.id))!.version, 8);
     });
 
+    test('user updates, email tokens and session sign-out', async () => {
+      const r = await repo();
+      const a = await seed(r);
+      const u = (await r.user(a.userId))!;
+      await r.updateUser({ ...u, passwordHash: 'h2', emailVerifiedAt: '2026-12-09T10:00:00.000Z' });
+      const back = (await r.user(u.id))!;
+      assert.equal(back.passwordHash, 'h2');
+      assert.equal(Date.parse(back.emailVerifiedAt!), Date.parse('2026-12-09T10:00:00Z'));
+
+      const now = new Date('2026-12-09T12:00:00Z');
+      await r.putEmailToken({ hash: 'tok', userId: u.id, kind: 'reset', expiresAt: '2026-12-09T13:00:00Z' });
+      assert.equal(await r.takeEmailToken('tok', 'verify', now), undefined, 'wrong kind');
+      await r.putEmailToken({ hash: 'tok2', userId: u.id, kind: 'reset', expiresAt: '2026-12-09T13:00:00Z' });
+      assert.equal((await r.takeEmailToken('tok2', 'reset', now))!.userId, u.id);
+      assert.equal(await r.takeEmailToken('tok2', 'reset', now), undefined, 'single use');
+      await r.putEmailToken({ hash: 'old', userId: u.id, kind: 'verify', expiresAt: '2026-12-09T11:00:00Z' });
+      assert.equal(await r.takeEmailToken('old', 'verify', now), undefined, 'expired');
+
+      await r.createSession('s1', u.id, new Date(Date.now() + 60_000));
+      await r.createSession('s2', u.id, new Date(Date.now() + 60_000));
+      await r.deleteSessionsForUser(u.id);
+      assert.equal(await r.sessionUserId('s1', new Date()), undefined);
+      assert.equal(await r.sessionUserId('s2', new Date()), undefined);
+    });
+
+    test('deleting a user removes everything that belongs to them', async () => {
+      const r = await repo();
+      const a = await seed(r);
+      const keep = await seed(r);
+      for (const x of [a, keep]) {
+        const w = workout(x.id, `del-${x.id}`, '2026-12-01T06:00:00Z');
+        await r.insertWorkout(w);
+        await r.saveCheckIn({ id: randomUUID(), athleteId: x.id, workoutId: w.id, createdAt: w.startTime, status: 'pending', questions: [] });
+        await r.saveLink({ provider: 'garmin', providerUserId: `g-${x.id}`, athleteId: x.id, accessToken: 't', connectedAt: '' });
+        await r.savePushSubscription({ endpoint: `https://fcm.googleapis.com/${x.id}`, athleteId: x.id, keys: { p256dh: 'p', auth: 'a' }, createdAt: '' });
+        await r.createSession(`s-${x.id}`, x.userId, new Date(Date.now() + 60_000));
+      }
+      await r.deleteUser(a.userId);
+      assert.equal(await r.user(a.userId), undefined);
+      assert.equal(await r.athlete(a.id), undefined);
+      assert.equal((await r.workouts(a.id)).length, 0);
+      assert.equal((await r.checkins(a.id)).length, 0);
+      assert.equal(await r.link('garmin', `g-${a.id}`), undefined);
+      assert.equal((await r.pushSubscriptions(a.id)).length, 0);
+      assert.equal(await r.sessionUserId(`s-${a.id}`, new Date()), undefined);
+      // The other athlete is untouched.
+      assert.equal((await r.workouts(keep.id)).length, 1);
+      assert.equal((await r.checkins(keep.id)).length, 1);
+      assert.ok(await r.link('garmin', `g-${keep.id}`));
+    });
+
+    test('workouts by provider and receive time; deleting one takes its check-in', async () => {
+      const r = await repo();
+      const a = await seed(r);
+      const old = { ...workout(a.id, 'old', '2026-12-01T06:00:00Z'), provider: 'strava' as const, receivedAt: '2026-12-01T07:00:00Z' };
+      const fresh = { ...workout(a.id, 'fresh', '2026-12-08T06:00:00Z'), provider: 'strava' as const, receivedAt: '2026-12-08T07:00:00Z' };
+      const garmin = workout(a.id, 'g', '2026-12-01T06:00:00Z');
+      for (const w of [old, fresh, garmin]) await r.insertWorkout(w);
+      await r.saveCheckIn({ id: 'c-old', athleteId: a.id, workoutId: old.id, createdAt: old.startTime, status: 'pending', questions: [] });
+
+      assert.deepEqual((await r.workoutsFrom('strava', { receivedBefore: '2026-12-02T00:00:00Z' })).map((w) => w.externalId), ['old']);
+      assert.equal((await r.workoutsFrom('strava', { athleteId: a.id })).length, 2);
+      assert.equal((await r.checkInForWorkout(old.id))!.id, 'c-old');
+
+      // A check-in can move to another copy of the workout.
+      await r.saveCheckIn({ ...(await r.checkIn('c-old'))!, workoutId: garmin.id });
+      await r.deleteWorkout(old.id);
+      assert.equal((await r.checkIn('c-old'))!.workoutId, garmin.id, 'moved check-in survives');
+      await r.deleteWorkout(garmin.id);
+      assert.equal(await r.checkIn('c-old'), undefined, 'check-in goes with its workout');
+      assert.equal(await r.workout(garmin.id), undefined);
+    });
+
+    test('rate limits count within a window and reset', async () => {
+      const r = await repo();
+      const t0 = new Date('2026-12-09T12:00:00Z');
+      assert.equal(await r.hitRateLimit('k', 60_000, t0), 1);
+      assert.equal(await r.hitRateLimit('k', 60_000, new Date(t0.getTime() + 1000)), 2);
+      assert.equal(await r.hitRateLimit('k', 60_000, new Date(t0.getTime() + 61_000)), 1, 'new window');
+      await r.resetRateLimit('k');
+      assert.equal(await r.hitRateLimit('k', 60_000, new Date(t0.getTime() + 62_000)), 1);
+      assert.equal(await r.hitRateLimit('other', 60_000, t0), 1);
+    });
+
+    test('jobs: claimed once until the lease ends, retried, given up', async () => {
+      const r = await repo();
+      const t0 = new Date('2030-01-01T00:00:00Z'); // after any default run_at
+      await r.enqueueJob('a', { n: 1 });
+      await r.enqueueJob('b', { n: 2 }, new Date('2030-01-01T01:00:00Z'));
+      const j = (await r.claimJob(t0, 60_000))!;
+      assert.equal(j.kind, 'a');
+      assert.deepEqual(j.payload, { n: 1 });
+      assert.equal(j.attempts, 1);
+      assert.equal(await r.claimJob(t0, 60_000), undefined, 'leased, and b is not due');
+      const again = (await r.claimJob(new Date(t0.getTime() + 61_000), 60_000))!;
+      assert.equal(again.id, j.id, 'lease expired: claimable again');
+      assert.equal(again.attempts, 2);
+      await r.failJob(j.id, 'boom', new Date(t0.getTime() + 120_000));
+      assert.equal(await r.claimJob(new Date(t0.getTime() + 100_000), 60_000), undefined, 'waiting for retry');
+      const third = (await r.claimJob(new Date(t0.getTime() + 121_000), 60_000))!;
+      assert.equal(third.id, j.id);
+      await r.failJob(j.id, 'boom', null);
+      const later = new Date('2030-01-01T02:00:00Z');
+      assert.equal((await r.claimJob(later, 60_000))!.kind, 'b', 'failed job is not claimed');
+      await r.completeJob((await r.claimJob(new Date('2030-01-01T03:00:00Z'), 1))?.id ?? '');
+    });
+
+    test('jobs: concurrent claims never hand out the same job', async () => {
+      const r = await repo();
+      for (let i = 0; i < 10; i++) await r.enqueueJob('k', { i });
+      const now = new Date('2030-01-01T00:00:00Z');
+      const claimed = await Promise.all(Array.from({ length: 15 }, () => r.claimJob(now, 60_000)));
+      const ids = claimed.filter(Boolean).map((j) => j!.id);
+      assert.equal(ids.length, 10);
+      assert.equal(new Set(ids).size, 10);
+    });
+
     test('push subscriptions', async () => {
       const r = await repo();
       const a = await seed(r);

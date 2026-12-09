@@ -8,10 +8,11 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { Auth, AuthError, readCookie, SESSION_COOKIE, sessionCookie } from './auth.ts';
 import { isValidTimeZone } from './engine/dates.ts';
 import { ValidationError } from './engine/questions.ts';
-import { IntegrationError, type Integrations } from './integrations/integrations.ts';
+import { GARMIN_ACTIVITY_PERMISSION, IntegrationError, type Integrations } from './integrations/integrations.ts';
 import { parseApplePush } from './providers/apple.ts';
 import { parseGarminPush } from './providers/garmin.ts';
 import { isAllowedPushEndpoint } from './push.ts';
+import type { Accounts } from './services/account.ts';
 import { Coach, ConflictError, NotFoundError, workoutTitle } from './services/coach.ts';
 import { simulateGarminPush, type SimScenario } from './simulator.ts';
 import type { Athlete, Goal, LinkedProvider, RaceDistance } from './types.ts';
@@ -20,7 +21,12 @@ export interface AppOptions {
   coach: Coach;
   auth: Auth;
   integrations: Integrations;
+  accounts: Accounts;
   webRoot: string;
+  /** Shown in the app and privacy policy (Strava requires a support contact). */
+  supportEmail: string;
+  /** Behind a load balancer: take the client IP from X-Forwarded-For. */
+  trustProxy?: boolean;
   /** Shared secret Garmin must send as ?secret=… (recommended in production). */
   garminSecret?: string;
   enableSimulator: boolean;
@@ -50,7 +56,14 @@ const SECURITY_HEADERS = {
 const CSP = "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 export function createApp(opts: AppOptions) {
-  const { coach, auth, integrations } = opts;
+  const { coach, auth, integrations, accounts } = opts;
+  const clientIp = (req: IncomingMessage): string => {
+    if (opts.trustProxy) {
+      const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+      if (hops.length) return hops[hops.length - 1]; // appended by our own proxy
+    }
+    return req.socket.remoteAddress ?? '';
+  };
   const routes: Array<{ method: string; pattern: RegExp; keys: string[]; handler: Handler }> = [];
   const route = (method: string, path: string, handler: Handler) => {
     const keys: string[] = [];
@@ -80,7 +93,7 @@ export function createApp(opts: AppOptions) {
   });
 
   route('POST', '/webhooks/strava', async ({ req, res }) => {
-    integrations.acceptStravaEvent(await body(req));
+    await integrations.acceptStravaEvent(await body(req));
     json(res, 200, { ok: true });
   });
 
@@ -101,7 +114,7 @@ export function createApp(opts: AppOptions) {
     const b = await jsonBody(req);
     const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 80) : 'Athlete';
     const timezone = isValidTimeZone(b.timezone) ? b.timezone : 'UTC';
-    const user = await auth.signup(b.email, b.password);
+    const user = await auth.signup(b.email, b.password, clientIp(req));
     const athlete = await coach.createAthlete({ userId: user.id, name, timezone });
     await startSession(res, user.id);
     json(res, 201, { athlete: publicAthlete(athlete) });
@@ -109,7 +122,7 @@ export function createApp(opts: AppOptions) {
 
   route('POST', '/api/auth/login', async ({ req, res }) => {
     const b = await jsonBody(req);
-    const user = await auth.login(b.email, b.password, req.socket.remoteAddress ?? '');
+    const user = await auth.login(b.email, b.password, clientIp(req));
     await startSession(res, user.id);
     json(res, 200, { ok: true });
   });
@@ -117,6 +130,25 @@ export function createApp(opts: AppOptions) {
   route('POST', '/api/auth/logout', async ({ req, res }) => {
     await auth.endSession(readCookie(req, SESSION_COOKIE));
     res.setHeader('set-cookie', sessionCookie('', 0, opts.secureCookies));
+    json(res, 200, { ok: true });
+  });
+
+  route('POST', '/api/auth/verify-email', async ({ req, res }) => {
+    const b = await jsonBody(req);
+    await auth.verifyEmail(b.token);
+    json(res, 200, { ok: true });
+  });
+
+  route('POST', '/api/auth/forgot-password', async ({ req, res }) => {
+    const b = await jsonBody(req);
+    await auth.requestPasswordReset(b.email, clientIp(req));
+    json(res, 200, { ok: true }); // same answer whether or not the account exists
+  });
+
+  route('POST', '/api/auth/reset-password', async ({ req, res }) => {
+    const b = await jsonBody(req);
+    const user = await auth.resetPassword(b.token, b.password);
+    await startSession(res, user.id);
     json(res, 200, { ok: true });
   });
 
@@ -130,9 +162,14 @@ export function createApp(opts: AppOptions) {
   route('GET', '/api/me', async ({ req, res }) => {
     const a = await me(req);
     const user = await coach.repo.user(a.userId);
+    const garmin = await coach.repo.linkForAthlete(a.id, 'garmin');
     json(res, 200, {
       athlete: publicAthlete(a),
       email: user?.email,
+      emailVerified: !!user?.emailVerifiedAt,
+      supportEmail: opts.supportEmail,
+      // Garmin lets users untick activity sharing; without it no workouts arrive.
+      garminMissingActivityPermission: !!garmin?.permissions && !garmin.permissions.includes(GARMIN_ACTIVITY_PERMISSION),
       simulator: opts.enableSimulator,
       integrations: integrations.available(),
       vapidPublicKey: opts.vapidPublicKey ?? null,
@@ -156,6 +193,33 @@ export function createApp(opts: AppOptions) {
       return a;
     });
     json(res, 200, publicAthlete(updated));
+  });
+
+  route('POST', '/api/me/verification-email', async ({ req, res }) => {
+    const a = await me(req);
+    const user = await coach.repo.user(a.userId);
+    if (user) await auth.sendVerification(user);
+    json(res, 200, { ok: true });
+  });
+
+  route('GET', '/api/me/export', async ({ req, res }) => {
+    const a = await me(req);
+    const data = await accounts.export(a.userId);
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': `attachment; filename="stride-coach-export-${coach.now().toISOString().slice(0, 10)}.json"`,
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify(data, null, 2));
+  });
+
+  route('DELETE', '/api/me', async ({ req, res }) => {
+    const a = await me(req);
+    const b = await jsonBody(req);
+    await auth.confirmPassword(a.userId, b.password, clientIp(req));
+    await accounts.delete(a.userId);
+    res.setHeader('set-cookie', sessionCookie('', 0, opts.secureCookies));
+    json(res, 200, { ok: true });
   });
 
   /** Issue a token for the iPhone app (rotates any previous one). The app calls this itself after sign-in. */
@@ -315,6 +379,14 @@ export function createApp(opts: AppOptions) {
 
   route('GET', '/healthz', ({ res }) => json(res, 200, { ok: true }));
 
+  const privacyPage: Handler = async ({ res }) => {
+    const html = (await readFile(join(opts.webRoot, 'privacy.html'), 'utf8')).replaceAll('{{SUPPORT_EMAIL}}', escapeHtml(opts.supportEmail));
+    res.writeHead(200, { 'content-type': MIME['.html'], 'content-security-policy': CSP });
+    res.end(html);
+  };
+  route('GET', '/privacy', privacyPage);
+  route('GET', '/privacy.html', privacyPage);
+
   // ---- Dispatcher ----------------------------------------------------------------
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -425,6 +497,10 @@ function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
   return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
 function publicAthlete(a: Athlete) {

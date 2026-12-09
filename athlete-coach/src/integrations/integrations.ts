@@ -1,14 +1,19 @@
 // Connected accounts: OAuth linking, token refresh and webhook handling for
 // Garmin Connect and Strava.
 //
-// Provider URLs are configurable (env) because they could not be checked
-// against live docs while this was written; see README "Provider setup".
+// Endpoints follow Garmin's "OAuth2 PKCE" specification for the Connect
+// Developer Program and Strava's API docs (checked December 2026). They can
+// be overridden from the environment; see README "Provider setup".
+//
+// Webhook work is queued as jobs so the endpoints answer at once and any
+// server instance can do the work, with retries.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { parseGarminPush, type GarminActivitySummary } from '../providers/garmin.ts';
 import { parseStravaActivity, type StravaActivity } from '../providers/strava.ts';
+import { PermanentJobError, type Worker } from '../jobs.ts';
 import type { Coach } from '../services/coach.ts';
-import type { LinkedProvider, ProviderLink } from '../types.ts';
+import type { LinkedProvider, ProviderLink, Workout } from '../types.ts';
 
 export type FetchFn = typeof fetch;
 
@@ -29,7 +34,8 @@ export interface StravaConfig {
   subscriptionId?: number;
   authUrl: string;
   tokenUrl: string;
-  deauthUrl: string;
+  /** Revokes a token (replaces /oauth/deauthorize, which Strava retires on 1 June 2027). */
+  revokeUrl: string;
   apiBase: string;
 }
 
@@ -49,7 +55,7 @@ export function integrationConfigFromEnv(env: NodeJS.ProcessEnv, publicUrl: stri
       clientId: env.GARMIN_CLIENT_ID,
       clientSecret: env.GARMIN_CLIENT_SECRET,
       authUrl: env.GARMIN_AUTH_URL ?? 'https://connect.garmin.com/oauth2Confirm',
-      tokenUrl: env.GARMIN_TOKEN_URL ?? 'https://diauth.garmin.com/di-oauth2-service/oauth/token',
+      tokenUrl: env.GARMIN_TOKEN_URL ?? 'https://connectapi.garmin.com/di-oauth2-service/oauth/token',
       apiBase: env.GARMIN_API_BASE ?? 'https://apis.garmin.com',
     };
   }
@@ -61,7 +67,7 @@ export function integrationConfigFromEnv(env: NodeJS.ProcessEnv, publicUrl: stri
       subscriptionId: env.STRAVA_SUBSCRIPTION_ID ? Number(env.STRAVA_SUBSCRIPTION_ID) : undefined,
       authUrl: env.STRAVA_AUTH_URL ?? 'https://www.strava.com/oauth/authorize',
       tokenUrl: env.STRAVA_TOKEN_URL ?? 'https://www.strava.com/oauth/token',
-      deauthUrl: env.STRAVA_DEAUTH_URL ?? 'https://www.strava.com/oauth/deauthorize',
+      revokeUrl: env.STRAVA_REVOKE_URL ?? 'https://www.strava.com/oauth/revoke',
       apiBase: env.STRAVA_API_BASE ?? 'https://www.strava.com/api/v3',
     };
   }
@@ -69,33 +75,34 @@ export function integrationConfigFromEnv(env: NodeJS.ProcessEnv, publicUrl: stri
 }
 
 const STATE_TTL_MS = 10 * 60_000;
-const REFRESH_MARGIN_MS = 5 * 60_000;
+/** Garmin asks for refreshes at least 600 s before expiry. */
+const REFRESH_MARGIN_MS = 10 * 60_000;
+/** Garmin permission needed to receive activities. */
+export const GARMIN_ACTIVITY_PERMISSION = 'ACTIVITY_EXPORT';
 
 export class Integrations {
   readonly coach: Coach;
   readonly config: IntegrationConfig;
   private readonly fetch: FetchFn;
-  private readonly background = new Set<Promise<unknown>>();
+  private readonly worker: Worker;
 
-  constructor(coach: Coach, config: IntegrationConfig, fetchFn: FetchFn = fetch) {
+  constructor(coach: Coach, config: IntegrationConfig, worker: Worker, fetchFn: FetchFn = fetch) {
     this.coach = coach;
     this.config = config;
     this.fetch = fetchFn;
+    this.worker = worker;
+    worker.register('garmin.ping', (p) => {
+      const { userId, callbackURL } = p as { userId: string; callbackURL: string };
+      return this.fetchGarminPing(userId, callbackURL);
+    });
+    worker.register('strava.event', (p) => this.handleStravaEvent(p));
+    if (config.strava) coach.historySource = (athleteId, since) => this.stravaHistory(athleteId, since);
   }
 
   available(): Record<LinkedProvider, boolean> {
     return { garmin: !!this.config.garmin, strava: !!this.config.strava };
   }
 
-  /** Webhook work that continues after the HTTP response. Tests await this. */
-  async idle(): Promise<void> {
-    while (this.background.size) await Promise.allSettled([...this.background]);
-  }
-
-  private track(p: Promise<unknown>): void {
-    const tracked = p.catch((e) => console.error('[integrations]', e)).finally(() => this.background.delete(tracked));
-    this.background.add(tracked);
-  }
 
   private redirectUri(provider: LinkedProvider): string {
     return `${this.config.publicUrl}/oauth/${provider}/callback`;
@@ -163,9 +170,10 @@ export class Integrations {
       const who = await this.getJson<{ userId: string }>(`${g.apiBase}/wellness-api/rest/user/id`, tok.access_token);
       if (!who.userId) throw new IntegrationError('Garmin did not return a user id');
       link = this.linkFrom('garmin', String(who.userId), state.athleteId, tok);
+      link.permissions = await this.garminPermissions(g.apiBase, tok.access_token);
     } else {
       const s = this.require('strava');
-      const granted = (query.get('scope') ?? '').split(',');
+      const granted = (query.get('scope') ?? '').split(/[ ,]/);
       if (!granted.includes('activity:read_all') && !granted.includes('activity:read')) {
         throw new IntegrationError('Stride Coach needs permission to read your activities. Please allow it when connecting.');
       }
@@ -191,26 +199,47 @@ export class Integrations {
     });
   }
 
+  /**
+   * Disconnect a provider: tell it to stop sending data (Garmin requires the
+   * registration DELETE on disconnect and account deletion; Strava access is
+   * revoked), then forget the tokens. Strava data is deleted with it.
+   */
   async disconnect(athleteId: string, provider: LinkedProvider): Promise<void> {
     const link = await this.coach.repo.linkForAthlete(athleteId, provider);
     if (link) {
-      // Tell the provider so it stops sending data; local removal happens regardless.
       try {
-        const token = await this.validToken(link);
         if (provider === 'garmin' && this.config.garmin) {
-          await this.fetch(`${this.config.garmin.apiBase}/wellness-api/rest/user/registration`, {
+          const res = await this.fetch(`${this.config.garmin.apiBase}/wellness-api/rest/user/registration`, {
             method: 'DELETE',
-            headers: { authorization: `Bearer ${token}` },
+            headers: { authorization: `Bearer ${await this.validToken(link)}` },
           });
+          if (!res.ok && res.status !== 401 && res.status !== 404) throw new IntegrationError(`status ${res.status}`);
         } else if (provider === 'strava' && this.config.strava) {
-          await this.fetch(this.config.strava.deauthUrl, { method: 'POST', body: new URLSearchParams({ access_token: token }) });
+          const s = this.config.strava;
+          // Revoking the refresh token also revokes its access tokens.
+          const res = await this.fetch(s.revokeUrl, {
+            method: 'POST',
+            headers: {
+              authorization: `Basic ${Buffer.from(`${s.clientId}:${s.clientSecret}`).toString('base64')}`,
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams(link.refreshToken ? { token: link.refreshToken, token_type_hint: 'refresh_token' } : { token: link.accessToken }),
+          });
+          if (!res.ok && res.status !== 400 && res.status !== 401) throw new IntegrationError(`status ${res.status}`);
         }
       } catch (e) {
+        // Local removal happens regardless; the provider stops once the token lapses.
         console.warn(`[integrations] ${provider} deregistration failed`, e);
       }
       await this.coach.repo.deleteLink(provider, link.providerUserId);
     }
     await this.clearAthleteLink(athleteId, provider);
+    if (provider === 'strava') await this.coach.deleteStravaData(athleteId);
+  }
+
+  /** Disconnect everything (account deletion). */
+  async disconnectAll(athleteId: string): Promise<void> {
+    for (const p of ['garmin', 'strava'] as const) await this.disconnect(athleteId, p);
   }
 
   private async clearAthleteLink(athleteId: string, provider: LinkedProvider) {
@@ -240,7 +269,7 @@ export class Integrations {
       const pushed = (b.activities as Array<Partial<GarminActivitySummary> & { callbackURL?: string }>).filter((a) => !a?.callbackURL);
       const pings = (b.activities as Array<{ userId?: string; callbackURL?: string }>).filter((a) => a?.callbackURL);
       ingested += (await this.coach.ingest(parseGarminPush({ activities: pushed }))).length;
-      for (const ping of pings) this.track(this.fetchGarminPing(String(ping.userId), ping.callbackURL!));
+      for (const ping of pings) await this.worker.enqueue('garmin.ping', { userId: String(ping.userId), callbackURL: ping.callbackURL });
     }
 
     for (const d of (Array.isArray(b.deregistrations) ? b.deregistrations : []) as Array<{ userId?: string }>) {
@@ -264,7 +293,7 @@ export class Integrations {
     const g = this.require('garmin');
     // Only ever call back to Garmin's own API host (no SSRF via the payload).
     const url = new URL(callbackURL);
-    if (url.protocol !== 'https:' || url.host !== new URL(g.apiBase).host) throw new IntegrationError(`Refusing Garmin callback to ${url.host}`);
+    if (url.protocol !== 'https:' || url.host !== new URL(g.apiBase).host) throw new PermanentJobError(`Refusing Garmin callback to ${url.host}`);
     const link = await this.coach.repo.link('garmin', userId);
     if (!link) return;
     const summaries = await this.getJson<GarminActivitySummary[]>(url.toString(), await this.validToken(link));
@@ -281,9 +310,12 @@ export class Integrations {
     return challenge ? { 'hub.challenge': challenge } : undefined;
   }
 
-  /** Strava needs a 200 within 2 seconds, so the work runs in the background. */
-  acceptStravaEvent(body: unknown): void {
-    this.track(this.handleStravaEvent(body));
+  /** Strava needs a 200 within 2 seconds, so the work is queued. */
+  async acceptStravaEvent(body: unknown): Promise<void> {
+    const e = (body ?? {}) as Record<string, unknown>;
+    // Keep only the fields we use.
+    const { object_type, aspect_type, object_id, owner_id, subscription_id, updates } = e;
+    await this.worker.enqueue('strava.event', { object_type, aspect_type, object_id, owner_id, subscription_id, updates });
   }
 
   private async handleStravaEvent(body: unknown) {
@@ -301,16 +333,68 @@ export class Integrations {
     const link = await this.coach.repo.link('strava', String(e.owner_id));
     if (!link) return;
 
-    if (e.object_type === 'athlete' && e.updates?.authorized === 'false') {
+    if (e.object_type === 'athlete' && String(e.updates?.authorized) === 'false') {
+      // The athlete revoked access on Strava: delete what we hold from Strava.
       await this.coach.repo.deleteLink('strava', link.providerUserId);
       await this.clearAthleteLink(link.athleteId, 'strava');
+      await this.coach.deleteStravaData(link.athleteId);
       return;
     }
-    if (e.object_type !== 'activity' || e.aspect_type !== 'create' || !e.object_id) return;
+    if (e.object_type !== 'activity' || !e.object_id) return;
+    const externalId = String(e.object_id);
 
-    const activity = await this.getJson<StravaActivity>(`${s.apiBase}/activities/${encodeURIComponent(String(e.object_id))}`, await this.validToken(link));
-    const workout = parseStravaActivity(activity, link.athleteId);
+    if (e.aspect_type === 'delete') {
+      // Deleted on Strava, or made "Only You" and so no longer readable.
+      const w = await this.coach.repo.workoutByExternal('strava', externalId);
+      if (w) await this.coach.removeWorkout(w.id, 'deleted');
+      return;
+    }
+    if (e.aspect_type !== 'create') return;
+
+    const res = await this.fetch(`${s.apiBase}/activities/${encodeURIComponent(externalId)}`, {
+      headers: { authorization: `Bearer ${await this.validToken(link)}`, accept: 'application/json' },
+    });
+    if (res.status === 404 || res.status === 403) return; // gone or not visible to us
+    if (!res.ok) throw new IntegrationError(`GET activity failed (${res.status})`);
+    const workout = parseStravaActivity((await res.json()) as StravaActivity, link.athleteId);
     if (workout) await this.coach.ingest([workout]);
+  }
+
+  /**
+   * Strava activities since `since`, fetched for one calculation and never
+   * stored, so training load can see past the 7-day cache.
+   */
+  async stravaHistory(athleteId: string, since: Date): Promise<Workout[]> {
+    const s = this.config.strava;
+    const link = s && (await this.coach.repo.linkForAthlete(athleteId, 'strava'));
+    if (!s || !link) return [];
+    const token = await this.validToken(link);
+    const out: Workout[] = [];
+    const receivedAt = this.coach.now().toISOString();
+    for (let page = 1; page <= 3; page++) {
+      const url = `${s.apiBase}/athlete/activities?after=${Math.floor(since.getTime() / 1000)}&per_page=100&page=${page}`;
+      const batch = await this.getJson<StravaActivity[]>(url, token);
+      if (!Array.isArray(batch)) break;
+      for (const a of batch) {
+        const inc = parseStravaActivity(a, athleteId);
+        if (inc) {
+          const { providerUserId: _p, athleteId: _a, ...fields } = inc;
+          out.push({ ...fields, id: `strava:${inc.externalId}`, athleteId, receivedAt });
+        }
+      }
+      if (batch.length < 100) break;
+    }
+    return out;
+  }
+
+  private async garminPermissions(apiBase: string, token: string): Promise<string[]> {
+    try {
+      const p = await this.getJson<unknown>(`${apiBase}/wellness-api/rest/user/permissions`, token);
+      return Array.isArray(p) ? p.map(String) : [];
+    } catch (e) {
+      console.warn('[integrations] could not read Garmin permissions', e);
+      return [];
+    }
   }
 
   // ---- Tokens ------------------------------------------------------------------
