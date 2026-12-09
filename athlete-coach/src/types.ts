@@ -1,0 +1,198 @@
+// Core domain model. Everything the engine reasons about is normalized into
+// these shapes, whatever device or platform the data came from.
+
+export type Provider = 'garmin' | 'apple' | 'simulator';
+
+export type Sport = 'run' | 'ride' | 'swim' | 'strength' | 'other';
+
+/** A finished workout, normalized from a device payload. */
+export interface Workout {
+  id: string;
+  athleteId: string;
+  provider: Provider;
+  /** The provider's own id for this activity; (provider, externalId) is unique. */
+  externalId: string;
+  sport: Sport;
+  startTime: string; // ISO 8601
+  durationSec: number;
+  distanceM?: number;
+  avgHr?: number;
+  maxHr?: number;
+  elevationGainM?: number;
+  calories?: number;
+  /** The planned session this workout was matched to, if any. */
+  plannedSessionId?: string;
+  receivedAt: string;
+}
+
+export type SessionType =
+  | 'easy'
+  | 'long'
+  | 'tempo'
+  | 'intervals'
+  | 'recovery'
+  | 'cross'
+  | 'race'
+  | 'rest';
+
+export type SessionStatus = 'planned' | 'completed' | 'missed' | 'modified' | 'skipped';
+
+export interface PlannedSession {
+  id: string;
+  date: string; // YYYY-MM-DD
+  type: SessionType;
+  sport: Sport;
+  durationMin: number;
+  /** Target session RPE on the CR-10 scale. */
+  targetRpe: number;
+  description: string;
+  status: SessionStatus;
+  /** Why the engine changed this session, when it did. */
+  note?: string;
+  workoutId?: string;
+}
+
+export type Phase = 'base' | 'build' | 'peak' | 'taper';
+
+export interface PlanWeek {
+  index: number;
+  startDate: string; // Monday, YYYY-MM-DD
+  phase: Phase;
+  recovery: boolean;
+  sessions: PlannedSession[];
+}
+
+export interface TrainingPlan {
+  id: string;
+  athleteId: string;
+  goal: Goal;
+  createdAt: string;
+  version: number;
+  weeks: PlanWeek[];
+}
+
+export type RaceDistance = '5k' | '10k' | 'half' | 'marathon';
+
+export interface Goal {
+  race: RaceDistance;
+  raceDate: string; // YYYY-MM-DD
+  /** Training days per week the athlete can commit to (3–7). */
+  daysPerWeek: number;
+  /** Current weekly running volume, in minutes. */
+  currentWeeklyMin: number;
+}
+
+export interface Athlete {
+  id: string;
+  name: string;
+  maxHr?: number;
+  restingHr?: number;
+  /** Provider user ids, used to route webhooks to the right athlete. */
+  links: Partial<Record<Provider, string>>;
+  /** Secret the Apple Watch companion app sends as a bearer token. */
+  deviceToken: string;
+}
+
+// ---- Check-ins -------------------------------------------------------------
+
+export type QuestionKind = 'scale' | 'choice' | 'yesno' | 'text';
+
+export interface Question {
+  id: string;
+  kind: QuestionKind;
+  prompt: string;
+  help?: string;
+  min?: number;
+  max?: number;
+  minLabel?: string;
+  maxLabel?: string;
+  options?: { value: string; label: string }[];
+  /** Only ask when another answer matches. */
+  showIf?: { questionId: string; equals: string | number | boolean };
+  optional?: boolean;
+}
+
+export type AnswerValue = string | number | boolean;
+export type Answers = Record<string, AnswerValue>;
+
+export type CheckInStatus = 'pending' | 'completed' | 'expired';
+
+export interface CheckIn {
+  id: string;
+  athleteId: string;
+  workoutId: string;
+  createdAt: string;
+  status: CheckInStatus;
+  questions: Question[];
+  answers?: Answers;
+  completedAt?: string;
+  result?: CheckInResult;
+}
+
+// ---- Engine output -----------------------------------------------------------
+
+export interface LoadSnapshot {
+  /** Session load of this workout (sRPE × minutes, or HR-based estimate). */
+  sessionLoad: number;
+  acute7d: number;
+  chronic28d: number;
+  /** Acute:chronic workload ratio; undefined until there is enough history. */
+  acwr?: number;
+  /** 0–100 composite of sleep, soreness, energy and load. */
+  readiness: number;
+}
+
+export type AdjustmentKind =
+  | 'downgrade'
+  | 'replace_with_rest'
+  | 'replace_with_cross'
+  | 'reduce_volume'
+  | 'progress'
+  | 'reschedule';
+
+export interface Adjustment {
+  sessionId: string;
+  date: string;
+  /** Set when the session moved to another day. */
+  newDate?: string;
+  kind: AdjustmentKind;
+  before: Pick<PlannedSession, 'type' | 'durationMin' | 'targetRpe'>;
+  after: Pick<PlannedSession, 'type' | 'durationMin' | 'targetRpe'>;
+  reason: string;
+}
+
+export type RecommendationCategory =
+  | 'recovery'
+  | 'nutrition'
+  | 'hydration'
+  | 'sleep'
+  | 'injury'
+  | 'training'
+  | 'mobility';
+
+export interface Recommendation {
+  category: RecommendationCategory;
+  priority: 'high' | 'medium' | 'low';
+  title: string;
+  detail: string;
+}
+
+export type Flag =
+  | 'pain_significant'
+  | 'pain_minor'
+  | 'overreaching'
+  | 'load_spike'
+  | 'low_readiness'
+  | 'harder_than_planned'
+  | 'easier_than_planned'
+  | 'cut_short'
+  | 'ready_to_progress'
+  | 'heat_or_terrain';
+
+export interface CheckInResult {
+  flags: Flag[];
+  load: LoadSnapshot;
+  adjustments: Adjustment[];
+  recommendations: Recommendation[];
+  summary: string;
+}
